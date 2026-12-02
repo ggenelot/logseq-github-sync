@@ -125,7 +125,7 @@ async function classMembers(tag) {
     return [];
   }
   const rows = await q(`[:find ?u :where [?c :block/uuid #uuid ${edn(classUuid)}] [?b :block/tags ?c] [?b :block/uuid ?u]]`);
-  return rows.map(([u]) => String(u));
+  return rows.map((r) => String(one(r)));
 }
 
 // Nœuds #projet et #PR, plus `extraUuids` (blocs qui portent un pr-number).
@@ -270,6 +270,10 @@ const edn = (str) => JSON.stringify(String(str));
 const kw = (ident) => `:${String(ident).replace(/^:/, '')}`;
 const bare = (ident) => String(ident).replace(/^:/, '');
 
+// Une requête à une seule variable (:find ?x) peut revenir aplatie (['a', 'b'])
+// ou en tuples ([['a'], ['b']]) selon la version de Logseq.
+const one = (row) => (Array.isArray(row) ? row[0] : row);
+
 async function q(query) {
   try {
     return (await logseq.DB.datascriptQuery(query)) || [];
@@ -292,7 +296,7 @@ export async function queryNumbers() {
   const out = new Map();
   const present = new Set();
   for (const { ident } of await propertyIdents(P.number)) {
-    for (const [u] of await q(`[:find ?u :where [?b ${ident} _] [?b :block/uuid ?u]]`)) present.add(String(u));
+    for (const r of await q(`[:find ?u :where [?b ${ident} _] [?b :block/uuid ?u]]`)) present.add(String(one(r)));
     // Selon la version de Logseq, le contenu est sous :logseq.property/value ou :property.value/content.
     for (const attr of [':logseq.property/value', ':property.value/content']) {
       for (const [u, c] of await q(`[:find ?u ?c :where [?b ${ident} ?v] [?b :block/uuid ?u] [?v ${attr} ?c]]`)) {
@@ -313,7 +317,7 @@ export async function closedValues(ident) {
 // Titres des valeurs (ref) d'une propriété sur un bloc.
 async function readRefTitles(uuid, ident) {
   const rows = await q(`[:find ?t :where [?b :block/uuid #uuid ${edn(uuid)}] [?b ${kw(ident)} ?v] [?v :block/title ?t]]`);
-  return rows.map(([t]) => String(t));
+  return rows.map((r) => String(one(r)));
 }
 
 // Écrit une valeur fixe. La forme attendue par l'API n'étant pas documentée, on essaie

@@ -149,6 +149,13 @@ export function makeFakeLogseq(settings = {}) {
     },
   };
   api.ident = ident;
+  // Mode « vrai graphe » : un :find à une seule variable revient aplati.
+  const rawQuery = api.DB.datascriptQuery;
+  api.DB.datascriptQuery = async (q) => {
+    const rows = await rawQuery(q);
+    if (!api.flatSingle || !Array.isArray(rows) || !/^\[:find \?[\w-]+ :where/.test(q)) return rows;
+    return rows.map((r) => (Array.isArray(r) ? r[0] : r));
+  };
   return api;
 }
 

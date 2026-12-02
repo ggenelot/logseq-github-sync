@@ -439,4 +439,19 @@ describe('graphe réel : getTagObjects vide', () => {
     const stats = await runSync();
     expect(stats).toMatchObject({ ok: 3, imported: 0 });
   });
+
+  it('requêtes à une variable renvoyées aplaties, getTagObjects en échec', async () => {
+    const SCOPE = ':user.property/scope-Chu9tXgO';
+    ls.userProps[SCOPE] = { title: 'scope', many: true };
+    ls.closed[SCOPE] = [{ id: 901, uuid: 'v-perso', title: 'perso' }, { id: 902, uuid: 'v-these', title: 'thèse' }];
+    ls.refNumbers = true;
+    seedCalendar();
+    await runSync();
+    ls.flatSingle = true;
+    ls.Editor.getTagObjects = async () => { throw new Error('échec'); };
+    ls.settings.importProperties = 'scope:: thèse';
+    const stats = await runSync();
+    expect(stats).toMatchObject({ ok: 3, imported: 0, error: 0 });
+    expect(ls.find('Chapitre méthode v1').props[SCOPE]).toEqual([902]);
+  });
 });
