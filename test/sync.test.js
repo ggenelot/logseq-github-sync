@@ -202,3 +202,15 @@ describe("propriétés ajoutées à l'import", () => {
     expect(ls.messages.at(-1).msg).toMatch(/scope:: these non appliqué/);
   });
 });
+
+describe('tags', () => {
+  it("sans classe #projet : pas d'import, pas de bloc orphelin, le reste continue", async () => {
+    seedCalendar();
+    ls.Editor.getPage = async () => null;
+    for (const p of ['projet', 'PR']) (await ls.Editor.createPage(p)).isTag = false;
+    const stats = await runSync();
+    expect(stats.imported).toBe(0);
+    expect(ls.blocks.size).toBe(0);
+    expect(ls.messages.at(-1).msg).toMatch(/import impossible/);
+  });
+});

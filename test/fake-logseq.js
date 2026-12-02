@@ -12,8 +12,8 @@ export function makeFakeLogseq(settings = {}) {
     if (!pages.has(key)) pages.set(key, { uuid: `page-${key}`, id: nextId++, name, blocks: [] });
     return pages.get(key);
   };
-  page('projet');
-  page('PR');
+  page('projet').isTag = true;
+  page('PR').isTag = true;
 
   const ident = (name) => registry.get(name)?.ident || name;
 
@@ -40,7 +40,13 @@ export function makeFakeLogseq(settings = {}) {
     UI: { showMsg: async (msg, level) => { messages.push({ msg, level }); } },
     DB: {
       q: async () => [],
-      datascriptQuery: async (q) => (api.queryResult ? api.queryResult(q) : []),
+      datascriptQuery: async (q) => {
+        if (q.includes(':logseq.class/Tag')) {
+          // Une page homonyme non-classe, puis les vraies classes.
+          return [['00000002-fake', 'projet', ':none'], ...[...pages.values()].filter((p) => p.isTag).map((p) => [p.uuid, p.name, `:user.class/${p.name}-x`])];
+        }
+        return api.queryResult ? api.queryResult(q) : [];
+      },
     },
     Editor: {
       getTagObjects: async (tag) => [...blocks.values()].filter((b) => b.tags.has(tag.toLowerCase())).map((b) => ({ uuid: b.uuid, id: b.id, title: b.title })),
@@ -54,8 +60,10 @@ export function makeFakeLogseq(settings = {}) {
       getPage: async (name) => pages.get(name.toLowerCase()) || null,
       createPage: async (name) => page(name),
       appendBlockInPage: async (_page, title) => { const b = api.addBlock({ title, tags: [] }); return { uuid: b.uuid, id: b.id }; },
+      removeBlock: async (uuid) => { blocks.delete(uuid); },
       addBlockTag: async (uuid, tagUuid) => {
-        const p = [...pages.values()].find((x) => x.uuid === tagUuid);
+        const p = [...pages.values()].find((x) => x.uuid === tagUuid && x.isTag);
+        if (!p) throw new Error(`Not a tag: ${tagUuid}`);
         blocks.get(uuid).tags.add(p.name.toLowerCase());
       },
       getCurrentBlock: async () => null,
