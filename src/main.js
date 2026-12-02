@@ -1,6 +1,7 @@
 import '@logseq/libs';
 import { createFromBlock } from './create.js';
 import { removeDuplicates } from './dedupe.js';
+import { runDiagnostic } from './diagnose.js';
 import { settingsSchema } from './settings.js';
 import { runSync } from './sync.js';
 
@@ -15,6 +16,9 @@ function main() {
 
   logseq.App.registerCommandPalette({ key: 'github-sync-dedupe', label: 'GitHub : supprimer les doublons importés' }, () =>
     removeDuplicates().catch((err) => logseq.UI.showMsg(`Échec : ${err?.message || err}`, 'error')));
+
+  logseq.App.registerCommandPalette({ key: 'github-sync-diagnostic', label: 'GitHub : diagnostic' }, () =>
+    runDiagnostic().catch((err) => logseq.UI.showMsg(`Diagnostic échoué : ${err?.message || err}`, 'error')));
 
   const creators = [
     ['issue', 'GitHub : créer une issue pour ce projet'],

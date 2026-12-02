@@ -66,7 +66,7 @@ export async function runSync({ quiet = false } = {}) {
     for (const uuid of created) if (!seen.has(uuid)) fresh.push(await readNode(uuid));
     nodes = withNumbers(fresh, (await queryNumbers()).numbers);
   }
-  console.log('[github-sync]', { nodes: nodes.length, linked: nodes.filter((n) => n.number !== null).length, imported });
+  console.log('[github-sync]', { withPrNumberInDb: graph.present.size, numbersRead: graph.numbers.size, nodes: nodes.length, linked: nodes.filter((n) => n.number !== null).length, imported });
 
   const active = nodes.filter((n) => n.number !== null && !excluded.has(n.uuid));
   const groups = new Map();

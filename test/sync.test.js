@@ -439,4 +439,36 @@ describe('graphe réel : getTagObjects vide', () => {
     const stats = await runSync();
     expect(stats).toMatchObject({ ok: 3, imported: 0 });
   });
+
+  it('requêtes à une variable renvoyées aplaties, getTagObjects en échec', async () => {
+    const SCOPE = ':user.property/scope-Chu9tXgO';
+    ls.userProps[SCOPE] = { title: 'scope', many: true };
+    ls.closed[SCOPE] = [{ id: 901, uuid: 'v-perso', title: 'perso' }, { id: 902, uuid: 'v-these', title: 'thèse' }];
+    ls.refNumbers = true;
+    seedCalendar();
+    await runSync();
+    ls.flatSingle = true;
+    ls.Editor.getTagObjects = async () => { throw new Error('échec'); };
+    ls.settings.importProperties = 'scope:: thèse';
+    const stats = await runSync();
+    expect(stats).toMatchObject({ ok: 3, imported: 0, error: 0 });
+    expect(ls.find('Chapitre méthode v1').props[SCOPE]).toEqual([902]);
+  });
 });
+
+describe('diagnostic', () => {
+  it('rapporte classes, nœuds, Project, sans écrire le token', async () => {
+    const { runDiagnostic } = await import('../src/diagnose.js');
+    seedCalendar();
+    await runSync();
+    ls.settings.githubToken = 'ghp_SECRET123';
+    const report = await runDiagnostic();
+    expect(report.logseq.version).toBe('2.0.0-fake');
+    expect(report.tag_projet.getTagObjects_par_titre.erreur).toMatch(/Not a tag/);
+    expect(report.tag_projet.getTagObjects_par_uuid.total).toBeGreaterThan(0);
+    expect(report.noeuds.avec_numero).toBe(3);
+    expect(report.pr_number_en_base.blocs).toBe(3);
+    expect(JSON.stringify(report)).not.toContain('ghp_SECRET123');
+  });
+});
+
