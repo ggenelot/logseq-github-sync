@@ -7,8 +7,8 @@
 import { GithubApiError, addSubIssue, fetchAll, removeSubIssue, updateIssue } from './github.js';
 import { normalizeItems, resolve3 } from './plan.js';
 import {
-  P, TAG_PR, TAG_PROJECT, createNode, ensureSchema, getProjectNodes, readProp, readRefId,
-  readString, setParentRef, setProp, setTitle,
+  P, TAG_PR, TAG_PROJECT, createNode, findTagUuid, ensureSchema, getProjectNodes, readProp, readRefId,
+  readString, setParentRef, setProp, setTitle, setUserProperty,
 } from './graph.js';
 import { runExclusionQuery } from './query.js';
 import { getSettings } from './settings.js';
@@ -40,7 +40,8 @@ export async function runSync({ quiet = false } = {}) {
   await ensureSchema();
 
   let nodes = await getProjectNodes();
-  const imported = await importMissing(nodes, items, s);
+  const warnings = new Set();
+  const imported = await importMissing(nodes, items, s, warnings);
   if (imported > 0) nodes = await getProjectNodes();
 
   const active = nodes.filter((n) => n.number !== null && !excluded.has(n.uuid));
@@ -80,19 +81,42 @@ export async function runSync({ quiet = false } = {}) {
   }
 
   const msg = `${stats.ok} synchronisés · ${stats.imported} importés · ${stats.error} en erreur`;
-  if (!quiet || stats.error) await logseq.UI.showMsg(msg, stats.error ? 'warning' : 'success');
+  const level = stats.error || warnings.size ? 'warning' : 'success';
+  const full = [msg, ...warnings].join('\n');
+  if (!quiet || level !== 'success') await logseq.UI.showMsg(full, level);
   return stats;
 }
 
-async function importMissing(nodes, items, s) {
+async function importMissing(nodes, items, s, warnings) {
   const known = new Set(nodes.map((n) => n.number).filter((n) => n !== null));
+  const todo = [...items.values()].filter((i) => !known.has(i.number) && (i.state === 'open' || s.importClosed));
+  if (!todo.length) return 0;
+  let tagProject;
+  let tagPr;
+  try {
+    tagProject = await findTagUuid(TAG_PROJECT);
+    tagPr = todo.some((i) => i.kind === 'pr') ? await findTagUuid(TAG_PR) : null;
+  } catch (err) {
+    warnings.add(`import impossible : ${err.message}`);
+    return 0;
+  }
   let count = 0;
-  for (const item of items.values()) {
-    if (known.has(item.number)) continue;
-    if (item.state !== 'open' && !s.importClosed) continue;
-    const tags = item.kind === 'pr' ? [TAG_PROJECT, TAG_PR] : [TAG_PROJECT];
-    const block = await createNode(s.importPage, item.title, tags);
+  for (const item of todo) {
+    let block;
+    try {
+      block = await createNode(s.importPage, item.title, item.kind === 'pr' ? [tagProject, tagPr] : [tagProject]);
+    } catch (err) {
+      warnings.add(`import arrêté à #${item.number} : ${err.message}`);
+      break;
+    }
     await setProp({ uuid: block.uuid, props: {} }, P.number, item.number);
+    for (const { name, value } of s.importProperties) {
+      try {
+        await setUserProperty(block.uuid, name, value);
+      } catch (err) {
+        warnings.add(`${name}:: ${value} non appliqué (${err.message})`);
+      }
+    }
     count++;
   }
   return count;

@@ -168,16 +168,58 @@ export async function setTitle(node, title) {
   return true;
 }
 
-export async function addTag(uuid, tag) {
-  const page = await logseq.Editor.getPage(tag).catch(() => null);
-  if (!page?.uuid) throw new Error(`Tag #${tag} introuvable dans le graphe.`);
-  await logseq.Editor.addBlockTag(uuid, page.uuid);
+// Tag = classe (bloc taggé #Tag). getPage(nom) peut renvoyer une page homonyme
+// qui n'est pas une classe (« Not a tag »), d'où la recherche par classe.
+export async function findTagUuid(tag) {
+  const rows = await logseq.DB.datascriptQuery(
+    '[:find ?u ?t ?i :where [?tag :db/ident :logseq.class/Tag] [?c :block/tags ?tag] [?c :block/title ?t] [?c :block/uuid ?u] [(get-else $ ?c :db/ident :none) ?i]]',
+  );
+  const hits = (rows || []).filter(([, t]) => String(t).toLowerCase() === tag.toLowerCase());
+  const hit = hits.find(([, , i]) => String(i).includes('user.class')) || hits[0];
+  if (!hit) throw new Error(`Tag #${tag} introuvable dans le graphe.`);
+  return String(hit[0]);
 }
 
-export async function createNode(pageName, title, tags) {
+export async function addTag(uuid, tag) {
+  await logseq.Editor.addBlockTag(uuid, await findTagUuid(tag));
+}
+
+// Bloc créé puis taggé ; si le tag échoue, le bloc est supprimé (sinon il serait
+// réimporté à chaque passage).
+export async function createNode(pageName, title, tagUuids) {
   let page = await logseq.Editor.getPage(pageName).catch(() => null);
   if (!page) page = await logseq.Editor.createPage(pageName, {}, { redirect: false });
   const block = await logseq.Editor.appendBlockInPage(page.uuid || pageName, title);
-  for (const tag of tags) await addTag(block.uuid, tag);
+  try {
+    for (const tagUuid of tagUuids) await logseq.Editor.addBlockTag(block.uuid, tagUuid);
+  } catch (err) {
+    await logseq.Editor.removeBlock(block.uuid).catch(() => {});
+    throw err;
+  }
   return block;
+}
+
+const edn = (str) => JSON.stringify(String(str));
+
+// Propriété de l'utilisateur (par son nom affiché), par ex. « scope:: thèse ».
+// Valeurs fixes (closed values) : on écrit l'entité de la valeur, jamais du texte libre.
+export async function setUserProperty(uuid, name, value) {
+  const rows = await logseq.DB.datascriptQuery(
+    `[:find ?ident ?card :where [?p :block/title ${edn(name)}] [?p :logseq.property/type _] [?p :db/ident ?ident] [?p :db/cardinality ?card]]`,
+  );
+  if (!rows?.length) throw new Error('propriété introuvable');
+  const [ident, card] = rows[0];
+  const identStr = String(ident).replace(/^:?/, ':');
+  const many = String(card).includes('many');
+
+  const closed = await logseq.DB.datascriptQuery(
+    `[:find ?v ?t :where [?p :db/ident ${identStr}] [?v :block/closed-value-property ?p] [?v :block/title ?t]]`,
+  );
+  let v = value;
+  if (closed?.length) {
+    const hit = closed.find(([, t]) => String(t) === value);
+    if (!hit) throw new Error(`valeur absente de ${closed.map(([, t]) => t).join(', ')}`);
+    v = hit[0]?.id ?? hit[0];
+  }
+  await logseq.Editor.upsertBlockProperty(uuid, identStr, many ? [v] : v);
 }
