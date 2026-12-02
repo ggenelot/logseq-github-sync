@@ -245,9 +245,10 @@ async function syncNode(node, item, ctx) {
       writeLocal: (v) => setProp(node, P.body, v), baseline: P.bodySynced },
   ];
   for (const f of textFields) {
-    // Titre jamais synchronisé (ancien nœud) : on ne pousse pas, un écart est un conflit.
+    // Titre jamais synchronisé (ancien nœud) : Logseq l'emporte (choix de l'utilisateur),
+    // sauf s'il est vide.
     let r = resolve3(f.S, f.L, f.G);
-    if (!f.hasBaseline && r.action === 'push') r = f.L === '' ? { action: 'pull', value: f.G } : { action: 'conflict' };
+    if (!f.hasBaseline && f.L !== f.G) r = f.L === '' ? { action: 'pull', value: f.G } : { action: 'push', value: f.L };
     if (r.action === 'conflict') problems.push(`conflit sur le ${f.label}`);
     else if (r.action === 'pull') {
       mark(await f.writeLocal(r.value));
@@ -266,7 +267,9 @@ async function syncNode(node, item, ctx) {
     const S = readString(node.props, P.statusSynced);
     const G = githubStatus(item);
     let r = resolve3(S, L, G);
-    if (!S) r = L === G ? { action: 'converged', value: G } : L === 'open' ? { action: 'pull', value: G } : { action: 'conflict' };
+    // Jamais synchronisé : un statut Logseq par défaut (ouvert) prend celui de GitHub ;
+    // Done/Canceled l'emporte sur GitHub pour une issue, pas pour une PR (lecture seule).
+    if (!S) r = L === G ? { action: 'converged', value: G } : L === 'open' || item.kind === 'pr' ? { action: 'pull', value: G } : { action: 'push', value: L };
     if (r.action === 'conflict') problems.push('conflit sur le statut');
     else if (r.action === 'converged') mark(await setProp(node, P.statusSynced, r.value));
     else if (r.action === 'pull') {

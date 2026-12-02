@@ -31,10 +31,9 @@ Plugin Logseq (graphe DB) : synchronise les projets `#projet` avec les issues et
 - Requête d'exclusion invalide : rien n'est synchronisé.
 - Un `pr-number` présent mais illisible : aucun import (évite les doublons), message « import suspendu ».
 - Les deux côtés ont changé : rien n'est écrit, `sync-status = error`, `sync-error` nomme le champ. Aligner un côté sur l'autre.
-- Titre d'un nœud jamais synchronisé (ancien nœud) différent de GitHub : conflit, jamais d'envoi.
+- Nœud jamais synchronisé (ancien nœud) : son titre Logseq est envoyé sur GitHub ; un statut Done/Canceled ferme l'issue (une PR garde son statut GitHub).
 - Parent d'une PR : se change dans le corps (« Closes #n »), pas dans `projet-parent`.
 - Statut d'une PR : lu seulement (pas de merge ni de fermeture depuis Logseq).
-- Statut d'un nœud jamais synchronisé : Done/Canceled face à une issue ouverte = conflit.
 - Même numéro sur deux nœuds : les deux en erreur.
 - Jamais de merge ni de modification de labels sur GitHub.
 - Status du Project : un statut Logseq sans équivalent (Backlog, waiting…) n'est pas envoyé ; le Project garde alors la main. Premier passage : un projet sans statut ou en Todo prend le Status du Project.

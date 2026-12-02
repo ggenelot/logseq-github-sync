@@ -127,7 +127,7 @@ describe('projets perso et anciens nœuds', () => {
     expect(ls.messages.at(-1).level).toBe('error');
   });
 
-  it('ancien nœud #PR (propriétés d’un autre plugin) : réutilise ses propriétés, conflit si titres différents', async () => {
+  it('ancien nœud #PR (propriétés d’un autre plugin) : réutilise ses propriétés, son titre Logseq l’emporte', async () => {
     seedCalendar();
     const old = ls.addBlock({
       title: 'Rédiger le plan #PR',
@@ -139,8 +139,8 @@ describe('projets perso et anciens nœuds', () => {
     await runSync();
     expect(ls.find('Plan du chapitre méthode')).toBeUndefined();
     expect(old.props[':plugin.property.logseq-myst/pr-state']).toBe('open');
-    expect(ls.prop(old.uuid, 'sync-error')).toMatch(/conflit sur le titre/);
-    expect(gh.writes()).toEqual([]);
+    expect(ls.prop(old.uuid, 'sync-status')).toBe('ok');
+    expect(gh.issues.get(3).title).toBe('Rédiger le plan');
   });
 });
 
@@ -259,14 +259,14 @@ describe('statut', () => {
     expect(gh.writes()).toEqual([]);
   });
 
-  it('premier passage : Logseq Done et GitHub ouvert = conflit, rien envoyé', async () => {
+  it('premier passage : Logseq Done l’emporte sur une issue ouverte', async () => {
     seedCalendar();
     const old = ls.addBlock({ title: 'Chapitre méthode v1 #projet', props: { ':user.property/pr-number': 1 } });
     ls.registry.set('pr-number', { ident: ':user.property/pr-number' });
     setStatus(old.uuid, 'done');
     await runSync();
-    expect(ls.prop(old.uuid, 'sync-error')).toMatch(/conflit sur le statut/);
-    expect(gh.writes()).toEqual([]);
+    expect(ls.prop(old.uuid, 'sync-status')).toBe('ok');
+    expect(gh.issues.get(1).state).toBe('closed');
   });
 });
 
