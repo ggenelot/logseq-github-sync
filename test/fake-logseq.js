@@ -51,10 +51,20 @@ export function makeFakeLogseq(settings = {}) {
         if (k.replace(/^:[^/]+\//, '') !== name) continue;
         if (v && typeof v === 'object' && !Array.isArray(v) && api.texts.has(v.id)) return api.texts.get(v.id);
         if (v && typeof v === 'object' && !Array.isArray(v) && api.values.has(v.id)) return api.values.get(v.id);
+        if (typeof v === 'number' && api.journals.has(v) && registry.get(name)?.schema?.type === 'date') return api.isoOf(v);
         return v;
       }
       return undefined;
     },
+    journals: new Map(), // id → AAAAMMJJ
+    journalOf(iso) {
+      const day = Number(iso.replaceAll('-', ''));
+      let id = [...api.journals].find(([, d]) => d === day)?.[0];
+      if (id == null) { id = nextId++; api.journals.set(id, day); }
+      return id;
+    },
+    isoOf(id) { const d = String(api.journals.get(id)); return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`; },
+    setDate(uuid, name, iso) { blocks.get(uuid).props[ident(name)] = api.journalOf(iso); },
     find(title) {
       return [...blocks.values()].find((b) => b.title.replace(/\s*#\S+/g, '') === title);
     },
@@ -101,6 +111,20 @@ export function makeFakeLogseq(settings = {}) {
           const p = [...pages.values()].find((x) => x.uuid === m[1]);
           return [...blocks.values()].filter((b) => p && b.tags.has(p.name.toLowerCase())).map((b) => [b.uuid]);
         }
+        if ((m = q.match(/#uuid "([^"]+)"\] \[\?b (\S+) \?j\] \[\?j :block\/journal-day \?d\]/))) {
+          const v = blocks.get(m[1])?.props[m[2]];
+          return api.journals.has(v) ? [[api.journals.get(v)]] : [];
+        }
+        if ((m = q.match(/^\[:find \?e :where \[\?e :block\/journal-day (\d+)\]\]$/))) {
+          const id = [...api.journals].find(([, d]) => d === Number(m[1]))?.[0];
+          return id == null ? [] : [[id]];
+        }
+        if ((m = q.match(/^\[:find \?b :where \[\?b (\S+) _\]\]$/))) {
+          return [...blocks.values()].filter((b) => b.props[m[1]] !== undefined).map((b) => [b.id]);
+        }
+        if ((m = q.match(/^\[:find \?u \?t :where \[\?b (\S+) \?v\] \[\?b :block\/uuid \?u\] \[\?v :block\/title \?t\]\]$/))) {
+          return [...blocks.values()].filter((b) => typeof b.props[m[1]] === 'string').map((b) => [b.uuid, b.props[m[1]]]);
+        }
         if ((m = q.match(/#uuid "([^"]+)"\] \[\?b (\S+) \?v\]\]$/))) {
           const v = blocks.get(m[1])?.props[m[2]];
           return v === undefined ? [] : [[v]];
@@ -128,9 +152,22 @@ export function makeFakeLogseq(settings = {}) {
       },
       getBlock: async (uuid) => { const b = blocks.get(uuid); return b && { uuid: b.uuid, id: b.id, title: b.title, page: { id: b.page ?? 0 }, children: [] }; },
       getBlockProperties: async (uuid) => ({ ...blocks.get(uuid).props }),
-      getProperty: async (name) => registry.get(name) || null,
+      getProperty: async (name) => { const r = registry.get(name); return r ? { ...r, type: r.schema?.type } : null; },
+      removeProperty: async (name) => {
+        const r = registry.get(name);
+        if (!r) return;
+        for (const b of blocks.values()) delete b.props[r.ident];
+        registry.delete(name);
+      },
+      createJournalPage: async (iso) => ({ id: api.journalOf(iso) }),
       getPageBlocksTree: async () => [],
-      upsertProperty: async (name, schema) => { registry.set(name, { ident: `:plugin.property.logseq-github-sync/${name}`, schema }); },
+      upsertProperty: async (name, schema) => {
+        const r = registry.get(name);
+        if (r && r.schema?.type !== schema?.type && [...blocks.values()].some((b) => b.props[r.ident] !== undefined)) {
+          throw new Error("This property's type can't be changed because it has existing data.");
+        }
+        registry.set(name, { ident: `:plugin.property.logseq-github-sync/${name}`, schema });
+      },
       upsertBlockProperty: async (uuid, key, value) => {
         if (api.refNumbers && typeof value === 'number' && registry.get(key.replace(/^.*\//, ''))?.schema?.type === 'number') {
           const id = nextId++;

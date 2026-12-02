@@ -101,6 +101,9 @@ export function logseqStatus(status) {
   return 'open';
 }
 
+// Statut Logseq (suffixe de l'ident) → option du champ Status du Project.
+export const PROJECT_STATUS = { todo: 'Todo', doing: 'In progress', done: 'Done' };
+
 export const LOGSEQ_STATUS = { completed: 'done', not_planned: 'canceled', open: 'todo' };
 
 export const GITHUB_STATE = {

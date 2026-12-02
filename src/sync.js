@@ -5,9 +5,9 @@
 // Les projets sans pr-number et ceux renvoyés par la requête d'exclusion ne sont jamais touchés.
 
 import { GithubApiError, addSubIssue, fetchAll, removeSubIssue, updateIssue } from './github.js';
-import { GITHUB_STATE, LOGSEQ_STATUS, githubStatus, logseqStatus, normalizeItems, resolve3 } from './plan.js';
+import { GITHUB_STATE, LOGSEQ_STATUS, PROJECT_STATUS, githubStatus, logseqStatus, normalizeItems, resolve3 } from './plan.js';
 import {
-  P, STATUS_IDENT, TAG_PR, TAG_PROJECT, closedValues, createNode, findTagUuid, queryNumbers, readNode, readStatuses, setClosedValue, hasUserProperty, ensureSchema, getProjectNodes, readProp, readRefId,
+  P, STATUS_IDENT, TAG_PR, TAG_PROJECT, closedValues, createNode, ensureDateProperty, readDate, setDate, findTagUuid, queryNumbers, readNode, readStatuses, setClosedValue, hasUserProperty, ensureSchema, getProjectNodes, readProp, readRefId,
   readString, setParentRef, setProp, setTitle, setUserProperty,
 } from './graph.js';
 import { runExclusionQuery } from './query.js';
@@ -45,9 +45,15 @@ export async function runSync({ quiet = false } = {}) {
   if (s.projectNumber) {
     try {
       project = await fetchProject(s.token, s.repo.split('/')[0], s.projectNumber, s.repo);
-      for (const { value } of s.projectFields) {
-        if (!findField(project, value)) warningsEarly.push(`champ « ${value} » absent du Project`);
+      for (const { name, value } of s.projectFields) {
+        const field = findField(project, value);
+        if (!field) warningsEarly.push(`champ « ${value} » absent du Project`);
+        else if (field.dataType === 'DATE') {
+          const { migrated, lost } = await ensureDateProperty(name);
+          if (migrated || lost) warningsEarly.push(`« ${name} » converti en date (${migrated} valeurs reprises${lost ? `, ${lost} reprises du Project` : ''})`);
+        }
       }
+      if (s.projectStatusField && !findField(project, s.projectStatusField)) warningsEarly.push(`champ « ${s.projectStatusField} » absent du Project`);
     } catch (err) {
       warningsEarly.push(`champs du Project ignorés : ${errMsg(err)}`);
     }
@@ -228,8 +234,9 @@ async function syncNode(node, item, ctx) {
     }
   }
   // Statut : Logseq (natif) ↔ état GitHub. Une PR ne se ferme ni ne se merge d'ici.
+  let curStatus = ctx.statuses.get(node.uuid);
   {
-    const L = logseqStatus(ctx.statuses.get(node.uuid));
+    const L = logseqStatus(curStatus);
     const S = readString(node.props, P.statusSynced);
     const G = githubStatus(item);
     let r = resolve3(S, L, G);
@@ -241,6 +248,7 @@ async function syncNode(node, item, ctx) {
       try {
         if (!target) throw new Error(`statut ${LOGSEQ_STATUS[r.value]} introuvable`);
         mark(await setClosedValue(node.uuid, STATUS_IDENT, target));
+        curStatus = LOGSEQ_STATUS[r.value];
         mark(await setProp(node, P.statusSynced, r.value));
       } catch (err) {
         problems.push(`statut non écrit : ${err.message}`);
@@ -269,13 +277,19 @@ async function syncNode(node, item, ctx) {
     for (const { name: prop, value: fieldName } of s.projectFields) {
       const field = ctx.projectField(fieldName);
       if (!field) continue;
-      const L = readString(node.props, prop).trim();
+      const isDate = field.dataType === 'DATE';
+      const L = isDate ? await readDate(node.uuid, prop) : readString(node.props, prop).trim();
       const S = readString(node.props, `${prop}-synced`);
       const G = pItem?.values.get(field.name) || '';
       const r = resolve3(S, L, G);
       if (r.action === 'conflict') problems.push(`conflit sur ${prop}`);
       else if (r.action === 'pull') {
-        mark(await setProp(node, prop, r.value));
+        try {
+          mark(isDate ? await setDate(node.uuid, prop, r.value) : await setProp(node, prop, r.value));
+        } catch (err) {
+          problems.push(`${prop} non écrit : ${err.message}`);
+          continue;
+        }
         mark(await setProp(node, `${prop}-synced`, r.value));
       } else if (r.action === 'converged') mark(await setProp(node, `${prop}-synced`, r.value));
       else if (r.action === 'push') {
@@ -290,6 +304,57 @@ async function syncNode(node, item, ctx) {
         } catch (err) {
           problems.push(`${prop} non envoyé : ${errMsg(err)}`);
         }
+      }
+    }
+  }
+
+  // Status du Project ↔ statut Logseq (issues seulement : une PR suit son état GitHub).
+  const statusField = ctx.project && s.projectStatusField && item.kind === 'issue' ? ctx.projectField(s.projectStatusField) : null;
+  if (statusField) {
+    const pItem = ctx.project.items.get(item.number);
+    const mapped = PROJECT_STATUS[curStatus];
+    const S = readString(node.props, P.projectStatusSynced);
+    // Statut Logseq sans équivalent (Backlog, waiting…) ou absent : pas d'avis sur le
+    // Project, qui garde la main.
+    const L = mapped || S;
+    const G = pItem?.values.get(statusField.name) || '';
+    let r = resolve3(S, L, G);
+    if (!S) {
+      // Premier passage : un statut Logseq par défaut (aucun, Todo) prend celui du
+      // Project ; un statut correspondant (Doing, Done) y est envoyé ; sinon on note
+      // seulement la valeur du Project.
+      if (mapped && mapped === G) r = { action: 'converged', value: G };
+      else if (G && (!curStatus || curStatus === 'todo')) r = { action: 'pull', value: G };
+      else if (mapped) r = { action: 'push', value: mapped };
+      else if (G) r = { action: 'converged', value: G };
+      else r = { action: 'noop' };
+    }
+    if (r.action === 'conflict') problems.push('conflit sur le Status du Project');
+    else if (r.action === 'converged') mark(await setProp(node, P.projectStatusSynced, r.value));
+    else if (r.action === 'pull') {
+      const logseqName = Object.keys(PROJECT_STATUS).find((k) => PROJECT_STATUS[k].toLowerCase() === r.value.toLowerCase());
+      const target = logseqName && ctx.statusValues.find((v) => v.ident === `logseq.property/status.${logseqName}`);
+      if (!target) problems.push(`Status « ${r.value} » sans équivalent Logseq`);
+      else {
+        try {
+          mark(await setClosedValue(node.uuid, STATUS_IDENT, target));
+          curStatus = logseqName;
+          mark(await setProp(node, P.projectStatusSynced, r.value));
+        } catch (err) {
+          problems.push(`statut non écrit : ${err.message}`);
+        }
+      }
+    } else if (r.action === 'push' && mapped) {
+      try {
+        let itemId = pItem?.id;
+        if (!itemId) {
+          itemId = await addItem(s.token, ctx.project.id, item.nodeId);
+          ctx.project.items.set(item.number, { id: itemId, values: new Map() });
+        }
+        await setFieldValue(s.token, ctx.project.id, itemId, statusField, mapped);
+        mark(await setProp(node, P.projectStatusSynced, mapped));
+      } catch (err) {
+        problems.push(`Status non envoyé : ${errMsg(err)}`);
       }
     }
   }

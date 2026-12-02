@@ -7,7 +7,8 @@ export const settingsSchema = [
   { key: 'importClosed', type: 'boolean', default: false, title: 'Importer aussi les issues et PR fermées', description: 'Sinon, seules les ouvertes sont importées (les nœuds déjà liés restent synchronisés).' },
   { key: 'importProperties', type: 'string', inputAs: 'textarea', default: '', title: 'Propriétés par défaut', description: 'Ajoutées aux projets synchronisés qui ne les ont pas. Une par ligne, « nom:: valeur », par exemple « scope:: thèse ». Pour une propriété à valeurs fixes, la valeur doit en faire partie.' },
   { key: 'projectNumber', type: 'number', default: 0, title: 'Numéro du GitHub Project', description: 'Le n de github.com/users/<toi>/projects/n. 0 = pas de synchronisation des champs. Token : accès aux Projects (token classique avec le scope project).' },
-  { key: 'projectFields', type: 'string', inputAs: 'textarea', default: 'niveau:: Niveau\npriorité:: Priorité\ndébut:: Start date\néchéance:: Target date', title: 'Champs du Project', description: 'Une ligne par champ : « propriété Logseq:: champ du Project ». Choix unique : la valeur doit être une option du champ. Dates : AAAA-MM-JJ.' },
+  { key: 'projectFields', type: 'string', inputAs: 'textarea', default: 'niveau:: Niveau\npriorité:: Priorité\ndébut:: Start date\néchéance:: Target date', title: 'Champs du Project', description: 'Une ligne par champ : « propriété Logseq:: champ du Project ». Choix unique : la valeur doit être une option du champ. Champ date : la propriété Logseq devient de type date.' },
+  { key: 'projectStatusField', type: 'string', default: 'Status', title: 'Champ Status du Project', description: 'Relié au statut Logseq : Todo ↔ Todo, In progress ↔ Doing, Done ↔ Done (issues seulement). Vide = pas de synchronisation.' },
   { key: 'baseBranch', type: 'string', default: 'main', title: 'Branche de base des PR', description: '' },
   { key: 'excludeQuery', type: 'string', inputAs: 'textarea', default: '', title: "Requête d'exclusion", description: 'Projets à ne jamais synchroniser : requête simple, bloc #+BEGIN_QUERY ou Datalog [:find ?uuid ...]. Les blocs renvoyés sont ignorés.' },
 ];
@@ -25,6 +26,7 @@ export function getSettings() {
     importProperties: parsePropertyLines(s.importProperties),
     projectNumber: Number(s.projectNumber) || 0,
     projectFields: parsePropertyLines(s.projectFields ?? 'niveau:: Niveau\npriorité:: Priorité\ndébut:: Start date\néchéance:: Target date'),
+    projectStatusField: (s.projectStatusField ?? 'Status').trim(),
     baseBranch: (s.baseBranch || 'main').trim(),
     excludeQuery: s.excludeQuery || '',
   };
