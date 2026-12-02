@@ -1,0 +1,192 @@
+// Commande « GitHub : synchroniser ».
+//  1. Importe les issues et PR sans nœud (ouvertes, ou toutes selon le réglage).
+//  2. GitHub → Logseq : type, état, url, date, labels, branche, milestone.
+//  3. Fusion 3 voies : titre (titre du bloc), corps (pr-body), parent (projet-parent).
+// Les projets sans pr-number et ceux renvoyés par la requête d'exclusion ne sont jamais touchés.
+
+import { GithubApiError, addSubIssue, fetchAll, removeSubIssue, updateIssue } from './github.js';
+import { normalizeItems, resolve3 } from './plan.js';
+import {
+  P, TAG_PR, TAG_PROJECT, createNode, ensureSchema, getProjectNodes, readProp, readRefId,
+  readString, setParentRef, setProp, setTitle,
+} from './graph.js';
+import { runExclusionQuery } from './query.js';
+import { getSettings } from './settings.js';
+
+const errMsg = (err) => (err instanceof GithubApiError ? err.message : String(err?.message || err));
+
+export async function runSync({ quiet = false } = {}) {
+  const isDb = await logseq.App.checkCurrentIsDbGraph().catch(() => false);
+  if (!isDb) return logseq.UI.showMsg('GitHub Sync nécessite un graphe DB.', 'error');
+
+  const s = getSettings();
+  if (!s) return logseq.UI.showMsg('Renseigne le dépôt (owner/nom) et le token dans les réglages du plugin.', 'error');
+
+  let excluded;
+  try {
+    excluded = await runExclusionQuery(s.excludeQuery);
+  } catch (err) {
+    return logseq.UI.showMsg(`Requête d'exclusion invalide, rien n'a été synchronisé : ${errMsg(err)}`, 'error');
+  }
+
+  let items;
+  try {
+    const { issues, pulls } = await fetchAll(s.repo, s.token);
+    items = normalizeItems(issues, pulls, s.repo);
+  } catch (err) {
+    return logseq.UI.showMsg(errMsg(err), 'error');
+  }
+
+  await ensureSchema();
+
+  let nodes = await getProjectNodes();
+  const imported = await importMissing(nodes, items, s);
+  if (imported > 0) nodes = await getProjectNodes();
+
+  const active = nodes.filter((n) => n.number !== null && !excluded.has(n.uuid));
+  const groups = new Map();
+  for (const n of active) groups.set(n.number, [...(groups.get(n.number) || []), n]);
+
+  const ctx = { s, items, byNumber: new Map(), byId: new Map() };
+  for (const n of nodes) {
+    if (n.id != null) ctx.byId.set(n.id, n);
+    if (n.number !== null && !ctx.byNumber.has(n.number)) ctx.byNumber.set(n.number, n);
+  }
+
+  const stats = { ok: 0, error: 0, imported };
+  const nowIso = new Date().toISOString();
+  for (const [number, group] of groups) {
+    if (group.length > 1) {
+      for (const n of group) await setStatus(n, 'error', `doublon #${number}`);
+      stats.error += group.length;
+      continue;
+    }
+    const node = group[0];
+    const item = items.get(number);
+    if (!item) {
+      await setStatus(node, 'error', `#${number} introuvable sur ${s.repo}`);
+      stats.error++;
+      continue;
+    }
+    const { problems, changed } = await syncNode(node, item, ctx);
+    if (problems.length) {
+      await setStatus(node, 'error', problems.join(' · '));
+      stats.error++;
+    } else {
+      if (changed) await setProp(node, P.lastSyncedAt, nowIso);
+      await setStatus(node, 'ok', '');
+      stats.ok++;
+    }
+  }
+
+  const msg = `${stats.ok} synchronisés · ${stats.imported} importés · ${stats.error} en erreur`;
+  if (!quiet || stats.error) await logseq.UI.showMsg(msg, stats.error ? 'warning' : 'success');
+  return stats;
+}
+
+async function importMissing(nodes, items, s) {
+  const known = new Set(nodes.map((n) => n.number).filter((n) => n !== null));
+  let count = 0;
+  for (const item of items.values()) {
+    if (known.has(item.number)) continue;
+    if (item.state !== 'open' && !s.importClosed) continue;
+    const tags = item.kind === 'pr' ? [TAG_PROJECT, TAG_PR] : [TAG_PROJECT];
+    const block = await createNode(s.importPage, item.title, tags);
+    await setProp({ uuid: block.uuid, props: {} }, P.number, item.number);
+    count++;
+  }
+  return count;
+}
+
+async function setStatus(node, status, error) {
+  await setProp(node, P.status, status);
+  await setProp(node, P.error, error);
+}
+
+async function syncNode(node, item, ctx) {
+  const { s } = ctx;
+  const problems = [];
+  let changed = false;
+  const mark = (wrote) => { changed = changed || wrote; };
+
+  mark(await setProp(node, P.type, item.kind));
+  mark(await setProp(node, P.state, item.state));
+  mark(await setProp(node, P.url, item.url));
+  mark(await setProp(node, P.updatedAt, item.updatedAt));
+  mark(await setProp(node, P.labels, item.labels));
+  mark(await setProp(node, P.branch, item.branch));
+  mark(await setProp(node, P.milestone, item.milestone));
+
+  // Titre et corps : une seule requête PATCH pour ce qui part vers GitHub.
+  const patch = {};
+  const afterPush = [];
+  const textFields = [
+    { label: 'titre', gh: 'title', L: node.title, S: readString(node.props, P.titleSynced), G: item.title,
+      hasBaseline: readProp(node.props, P.titleSynced) !== undefined,
+      writeLocal: (v) => setTitle(node, v), baseline: P.titleSynced },
+    { label: 'corps', gh: 'body', L: readString(node.props, P.body), S: readString(node.props, P.bodySynced), G: item.body,
+      hasBaseline: true, // un corps vide ne laisse pas de baseline : pas de garde ici
+      writeLocal: (v) => setProp(node, P.body, v), baseline: P.bodySynced },
+  ];
+  for (const f of textFields) {
+    // Titre jamais synchronisé (ancien nœud) : on ne pousse pas, un écart est un conflit.
+    let r = resolve3(f.S, f.L, f.G);
+    if (!f.hasBaseline && r.action === 'push') r = f.L === '' ? { action: 'pull', value: f.G } : { action: 'conflict' };
+    if (r.action === 'conflict') problems.push(`conflit sur le ${f.label}`);
+    else if (r.action === 'pull') {
+      mark(await f.writeLocal(r.value));
+      mark(await setProp(node, f.baseline, r.value));
+    } else if (r.action === 'converged') {
+      mark(await setProp(node, f.baseline, r.value));
+    } else if (r.action === 'push') {
+      patch[f.gh] = r.value;
+      afterPush.push([f.baseline, r.value]);
+    }
+  }
+  if (Object.keys(patch).length) {
+    try {
+      await updateIssue(s.repo, s.token, item.number, patch);
+      for (const [prop, value] of afterPush) mark(await setProp(node, prop, value));
+    } catch (err) {
+      problems.push(`envoi échoué : ${errMsg(err)}`);
+    }
+  }
+
+  // Parent.
+  const parentNode = ctx.byId.get(readRefId(readProp(node.props, P.parent)));
+  const hasRef = readRefId(readProp(node.props, P.parent)) != null;
+  if (hasRef && (!parentNode || parentNode.number === null)) {
+    problems.push("le projet parent n'a pas encore d'issue GitHub");
+  } else {
+    const L = parentNode ? String(parentNode.number) : '';
+    const S = readString(node.props, P.parentSynced);
+    const G = item.parent ? String(item.parent) : '';
+    const r = resolve3(S, L, G);
+    if (r.action === 'conflict') problems.push('conflit sur le parent');
+    else if (r.action === 'pull') {
+      const target = r.value ? ctx.byNumber.get(Number(r.value)) : null;
+      if (!r.value || target?.id != null) {
+        mark(await setParentRef(node, target ? target.id : null));
+        mark(await setProp(node, P.parentSynced, r.value));
+      }
+      // Sinon : le parent n'est pas (encore) importé, on réessaiera au prochain passage.
+    } else if (r.action === 'converged') {
+      mark(await setProp(node, P.parentSynced, r.value));
+    } else if (r.action === 'push') {
+      if (item.kind === 'pr') {
+        problems.push('pour une PR, le parent se change avec « Closes #n » dans le corps');
+      } else {
+        try {
+          if (r.value) await addSubIssue(s.repo, s.token, Number(r.value), item.id);
+          else await removeSubIssue(s.repo, s.token, Number(G), item.id);
+          mark(await setProp(node, P.parentSynced, r.value));
+        } catch (err) {
+          problems.push(`parent non envoyé : ${errMsg(err)}`);
+        }
+      }
+    }
+  }
+
+  return { problems, changed };
+}
+

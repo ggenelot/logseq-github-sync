@@ -1,0 +1,28 @@
+import '@logseq/libs';
+import { createFromBlock } from './create.js';
+import { settingsSchema } from './settings.js';
+import { runSync } from './sync.js';
+
+function main() {
+  logseq.useSettingsSchema(settingsSchema);
+
+  logseq.App.registerCommandPalette({ key: 'github-sync-run', label: 'GitHub : synchroniser' }, () =>
+    runSync().catch((err) => {
+      console.error('[github-sync]', err);
+      logseq.UI.showMsg(`Synchronisation échouée : ${err?.message || err}`, 'error');
+    }));
+
+  const creators = [
+    ['issue', 'GitHub : créer une issue pour ce projet'],
+    ['pr', 'GitHub : créer une PR pour ce projet'],
+  ];
+  for (const [kind, label] of creators) {
+    logseq.Editor.registerSlashCommand(label, async () => {
+      const block = await logseq.Editor.getCurrentBlock();
+      await createFromBlock(block?.uuid, kind);
+    });
+    logseq.Editor.registerBlockContextMenuItem(label, ({ uuid }) => createFromBlock(uuid, kind));
+  }
+}
+
+logseq.ready(main).catch(console.error);
