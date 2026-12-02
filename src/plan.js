@@ -29,6 +29,7 @@ export function normalizeItems(issues, pulls, repo) {
     items.set(raw.number, {
       number: raw.number,
       id: raw.id,
+      nodeId: raw.node_id,
       kind: isPr ? 'pr' : 'issue',
       title: raw.title || '',
       body: raw.body || '',
@@ -108,9 +109,3 @@ export const GITHUB_STATE = {
   open: { state: 'open' },
 };
 
-export const LEVEL_PREFIX = 'niveau:';
-
-export function levelFromLabels(labels) {
-  const l = (labels || []).find((x) => x.startsWith(LEVEL_PREFIX));
-  return l ? l.slice(LEVEL_PREFIX.length) : '';
-}

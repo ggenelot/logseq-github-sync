@@ -4,13 +4,14 @@
 //  3. Fusion 3 voies : titre (titre du bloc), corps (pr-body), parent (projet-parent).
 // Les projets sans pr-number et ceux renvoyés par la requête d'exclusion ne sont jamais touchés.
 
-import { GithubApiError, addLabels, addSubIssue, removeLabel, fetchAll, removeSubIssue, updateIssue } from './github.js';
-import { GITHUB_STATE, LEVEL_PREFIX, LOGSEQ_STATUS, levelFromLabels, githubStatus, logseqStatus, normalizeItems, resolve3 } from './plan.js';
+import { GithubApiError, addSubIssue, fetchAll, removeSubIssue, updateIssue } from './github.js';
+import { GITHUB_STATE, LOGSEQ_STATUS, githubStatus, logseqStatus, normalizeItems, resolve3 } from './plan.js';
 import {
-  P, STATUS_IDENT, TAG_PR, TAG_PROJECT, closedValues, createNode, findTagUuid, queryNumbers, readNode, readStatuses, setClosedValue, ensureSchema, getProjectNodes, readProp, readRefId,
+  P, STATUS_IDENT, TAG_PR, TAG_PROJECT, closedValues, createNode, findTagUuid, queryNumbers, readNode, readStatuses, setClosedValue, hasUserProperty, ensureSchema, getProjectNodes, readProp, readRefId,
   readString, setParentRef, setProp, setTitle, setUserProperty,
 } from './graph.js';
 import { runExclusionQuery } from './query.js';
+import { addItem, fetchProject, setFieldValue } from './project.js';
 import { getSettings } from './settings.js';
 
 const errMsg = (err) => (err instanceof GithubApiError ? err.message : String(err?.message || err));
@@ -37,17 +38,30 @@ export async function runSync({ quiet = false } = {}) {
     return logseq.UI.showMsg(errMsg(err), 'error');
   }
 
-  await ensureSchema();
+  await ensureSchema(s.projectFields.flatMap(({ name }) => [name, `${name}-synced`]));
+
+  const warningsEarly = [];
+  let project = null;
+  if (s.projectNumber) {
+    try {
+      project = await fetchProject(s.token, s.repo.split('/')[0], s.projectNumber, s.repo);
+      for (const { value } of s.projectFields) {
+        if (!findField(project, value)) warningsEarly.push(`champ « ${value} » absent du Project`);
+      }
+    } catch (err) {
+      warningsEarly.push(`champs du Project ignorés : ${errMsg(err)}`);
+    }
+  }
 
   // pr-number lus aussi dans la base : un nœud que getTagObjects ne renvoie pas encore
   // (ou dont getBlockProperties renvoie la référence) ne doit pas être réimporté.
   const graph = await queryNumbers();
-  let nodes = withNumbers(await getProjectNodes(), graph.numbers);
-  const warnings = new Set();
+  let nodes = withNumbers(await getProjectNodes([...graph.present]), graph.numbers);
+  const warnings = new Set(warningsEarly);
   const created = await importMissing(nodes, items, s, warnings, graph);
   const imported = created.length;
   if (imported > 0) {
-    const fresh = await getProjectNodes();
+    const fresh = await getProjectNodes([...(await queryNumbers()).present]);
     const seen = new Set(fresh.map((n) => n.uuid));
     for (const uuid of created) if (!seen.has(uuid)) fresh.push(await readNode(uuid));
     nodes = withNumbers(fresh, (await queryNumbers()).numbers);
@@ -60,6 +74,9 @@ export async function runSync({ quiet = false } = {}) {
 
   const ctx = {
     s, items, byNumber: new Map(), byId: new Map(),
+    warnings,
+    project,
+    projectField: (name) => findField(project, name),
     statuses: await readStatuses(),
     statusValues: await closedValues(STATUS_IDENT),
   };
@@ -99,6 +116,12 @@ export async function runSync({ quiet = false } = {}) {
   const full = [msg, ...warnings].join('\n');
   if (!quiet || level !== 'success') await logseq.UI.showMsg(full, level);
   return stats;
+}
+
+function findField(project, name) {
+  if (!project) return null;
+  const key = [...project.fields.keys()].find((k) => k.toLowerCase() === name.toLowerCase());
+  return key ? { name: key, ...project.fields.get(key) } : null;
 }
 
 function withNumbers(nodes, graphNumbers) {
@@ -160,6 +183,15 @@ async function syncNode(node, item, ctx) {
   const problems = [];
   let changed = false;
   const mark = (wrote) => { changed = changed || wrote; };
+
+  // Propriétés par défaut (réglage), seulement si absentes.
+  for (const { name, value } of s.importProperties) {
+    try {
+      if (!(await hasUserProperty(node.uuid, name))) mark(await setUserProperty(node.uuid, name, value) !== false);
+    } catch (err) {
+      ctx.warnings.add(`${name}:: ${value} non appliqué (${err.message})`);
+    }
+  }
 
   mark(await setProp(node, P.type, item.kind));
   mark(await setProp(node, P.state, item.state));
@@ -231,24 +263,33 @@ async function syncNode(node, item, ctx) {
     }
   }
 
-  // Niveau : propriété niveau ↔ label « niveau:… ».
-  {
-    const L = readString(node.props, P.level).trim();
-    const S = readString(node.props, P.levelSynced);
-    const G = levelFromLabels(item.labels);
-    const r = resolve3(S, L, G);
-    if (r.action === 'conflict') problems.push('conflit sur le niveau');
-    else if (r.action === 'pull') {
-      mark(await setProp(node, P.level, r.value));
-      mark(await setProp(node, P.levelSynced, r.value));
-    } else if (r.action === 'converged') mark(await setProp(node, P.levelSynced, r.value));
-    else if (r.action === 'push') {
-      try {
-        if (G) await removeLabel(s.repo, s.token, item.number, LEVEL_PREFIX + G);
-        if (r.value) await addLabels(s.repo, s.token, item.number, [LEVEL_PREFIX + r.value]);
-        mark(await setProp(node, P.levelSynced, r.value));
-      } catch (err) {
-        problems.push(`niveau non envoyé : ${errMsg(err)}`);
+  // Champs du GitHub Project ↔ propriétés Logseq (texte).
+  if (ctx.project) {
+    const pItem = ctx.project.items.get(item.number);
+    for (const { name: prop, value: fieldName } of s.projectFields) {
+      const field = ctx.projectField(fieldName);
+      if (!field) continue;
+      const L = readString(node.props, prop).trim();
+      const S = readString(node.props, `${prop}-synced`);
+      const G = pItem?.values.get(field.name) || '';
+      const r = resolve3(S, L, G);
+      if (r.action === 'conflict') problems.push(`conflit sur ${prop}`);
+      else if (r.action === 'pull') {
+        mark(await setProp(node, prop, r.value));
+        mark(await setProp(node, `${prop}-synced`, r.value));
+      } else if (r.action === 'converged') mark(await setProp(node, `${prop}-synced`, r.value));
+      else if (r.action === 'push') {
+        try {
+          let itemId = pItem?.id;
+          if (!itemId) {
+            itemId = await addItem(s.token, ctx.project.id, item.nodeId);
+            ctx.project.items.set(item.number, { id: itemId, values: new Map() });
+          }
+          await setFieldValue(s.token, ctx.project.id, itemId, field, r.value);
+          mark(await setProp(node, `${prop}-synced`, r.value));
+        } catch (err) {
+          problems.push(`${prop} non envoyé : ${errMsg(err)}`);
+        }
       }
     }
   }

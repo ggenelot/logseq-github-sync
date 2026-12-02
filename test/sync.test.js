@@ -307,24 +307,69 @@ describe('tags', () => {
   });
 });
 
-describe('niveau', () => {
-  it('label niveau:… → propriété niveau, puis changement depuis Logseq', async () => {
+describe('champs du GitHub Project', () => {
+  beforeEach(() => {
+    ls.settings.projectNumber = 4;
+    ls.settings.projectFields = 'niveau:: Niveau\néchéance:: Target date';
+  });
+
+  it('Project → Logseq, puis Logseq → Project (option, date, ajout au Project)', async () => {
     seedCalendar();
-    gh.issues.get(1).labels.push('niveau:objectif');
+    gh.project.items.set(1, { id: 'item-1', values: { Niveau: 'objectif', 'Target date': '2027-06-30' } });
     await runSync();
     const obj = ls.find('Chapitre méthode v1');
     expect(ls.prop(obj.uuid, 'niveau')).toBe('objectif');
+    expect(ls.prop(obj.uuid, 'échéance')).toBe('2027-06-30');
+    expect(gh.writes()).toEqual([]);
 
     const mois = ls.find('Décembre : plan détaillé');
-    mois.props[ls.ident('niveau')] = 'mois';
-    obj.props[ls.ident('niveau')] = 'jalon';
+    mois.props[ls.ident('niveau')] = 'Mois';
+    obj.props[ls.ident('échéance')] = '2027-07-15';
     await runSync();
-    expect(gh.issues.get(2).labels).toContain('niveau:mois');
-    expect(gh.issues.get(1).labels).toContain('niveau:jalon');
-    expect(gh.issues.get(1).labels).not.toContain('niveau:objectif');
-    expect(ls.prop(obj.uuid, 'sync-status')).toBe('ok');
+    expect(gh.project.items.get(2).values).toEqual({ Niveau: 'mois' });
+    expect(gh.project.items.get(1).values['Target date']).toBe('2027-07-15');
+    expect(ls.prop(mois.uuid, 'sync-status')).toBe('ok');
+
+    const writes = gh.writes().length;
+    await runSync();
+    expect(gh.writes().length).toBe(writes);
+  });
+
+  it('option inconnue : erreur sur le nœud, rien envoyé', async () => {
+    seedCalendar();
+    await runSync();
+    const obj = ls.find('Chapitre méthode v1');
+    obj.props[ls.ident('niveau')] = 'semaine';
+    await runSync();
+    expect(ls.prop(obj.uuid, 'sync-error')).toMatch(/« semaine » n'est pas une option/);
+  });
+
+  it('Project inaccessible : avertissement, le reste est synchronisé', async () => {
+    seedCalendar();
+    gh.projectDenied = true;
+    const stats = await runSync();
+    expect(stats).toMatchObject({ ok: 3, error: 0 });
+    expect(ls.messages.at(-1).msg).toMatch(/champs du Project ignorés/);
   });
 });
+
+describe('graphe réel : textes stockés comme entités', () => {
+  it('titre et corps relus : pas de faux conflit, pas de réécriture', async () => {
+    ls.refNumbers = true;
+    ls.refTexts = true;
+    seedCalendar();
+    await runSync();
+    const writes = gh.writes().length;
+    const stats = await runSync();
+    expect(stats).toMatchObject({ ok: 3, error: 0 });
+    expect(gh.writes().length).toBe(writes);
+    const obj = ls.find('Chapitre méthode v1');
+    obj.title = 'Chapitre méthode, version 2 #projet';
+    await runSync();
+    expect(gh.issues.get(1).title).toBe('Chapitre méthode, version 2');
+  });
+});
+
 
 describe('graphe réel : pr-number stocké comme entité', () => {
   it('deux passages : aucun doublon', async () => {
@@ -364,5 +409,34 @@ describe('doublons', () => {
     expect(ls.blocks.has(mine.uuid)).toBe(true);
     expect(ls.blocks.has(dup.uuid)).toBe(false);
     expect(ls.find('Décembre : plan détaillé')).toBeDefined();
+  });
+});
+
+describe('graphe réel : getTagObjects vide', () => {
+  it('trouve les projets par la classe et ajoute scope aux projets existants', async () => {
+    const SCOPE = ':user.property/scope-Chu9tXgO';
+    ls.userProps[SCOPE] = { title: 'scope', many: true };
+    ls.closed[SCOPE] = [{ id: 901, uuid: 'v-perso', title: 'perso' }, { id: 902, uuid: 'v-these', title: 'thèse' }];
+    ls.refNumbers = true;
+    seedCalendar();
+    await runSync();
+    ls.Editor.getTagObjects = async () => [];
+    ls.settings.importProperties = 'scope:: thèse';
+    const perso = ls.find('Chapitre méthode v1');
+    perso.props[SCOPE] = [901];
+    const stats = await runSync();
+    expect(stats).toMatchObject({ ok: 3, imported: 0, error: 0 });
+    expect(ls.find('Décembre : plan détaillé').props[SCOPE]).toEqual([902]);
+    expect(perso.props[SCOPE]).toEqual([901]); // déjà présente : pas touchée
+  });
+
+  it('sans classe ni getTagObjects : les blocs à pr-number restent synchronisés', async () => {
+    ls.refNumbers = true;
+    seedCalendar();
+    await runSync();
+    ls.Editor.getTagObjects = async () => [];
+    ls.noClassQuery = true;
+    const stats = await runSync();
+    expect(stats).toMatchObject({ ok: 3, imported: 0 });
   });
 });

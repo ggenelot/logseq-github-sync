@@ -1,5 +1,5 @@
 // Client GitHub REST minimal (fetch natif).
-// Écritures possibles : PATCH issue (titre, corps, état), labels niveau:*, sous-issues,
+// Écritures possibles : PATCH issue (titre, corps, état), sous-issues,
 // création d'issue, de branche et de PR. Jamais de merge.
 
 export class GithubApiError extends Error {
@@ -87,18 +87,6 @@ export async function removeSubIssue(repo, token, parentNumber, childId) {
     method: 'DELETE',
     body: JSON.stringify({ sub_issue_id: childId }),
   });
-}
-
-export async function addLabels(repo, token, number, labels) {
-  await request(`/repos/${repo}/issues/${number}/labels`, token, { method: 'POST', body: JSON.stringify({ labels }) });
-}
-
-export async function removeLabel(repo, token, number, label) {
-  try {
-    await request(`/repos/${repo}/issues/${number}/labels/${encodeURIComponent(label)}`, token, { method: 'DELETE' });
-  } catch (err) {
-    if (!(err instanceof GithubApiError && err.kind === 'not-found')) throw err;
-  }
 }
 
 export async function createIssue(repo, token, { title, body }) {
