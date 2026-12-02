@@ -29,6 +29,7 @@ export function makeFakeLogseq(settings = {}) {
     valueAttr: ':logseq.property/value',
     values: new Map(),
     refTexts: false,
+    ambiguousTagTitle: true, // graphe réel : page « projet » non-classe
     texts: new Map(),
     valueOf(v) { return v && typeof v === 'object' ? api.values.get(v.id) : v; },
     closed: {
@@ -57,7 +58,7 @@ export function makeFakeLogseq(settings = {}) {
     find(title) {
       return [...blocks.values()].find((b) => b.title.replace(/\s*#\S+/g, '') === title);
     },
-    App: { checkCurrentIsDbGraph: async () => true },
+    App: { checkCurrentIsDbGraph: async () => true, getInfo: async () => ({ version: '2.0.0-fake' }) },
     UI: { showMsg: async (msg, level) => { messages.push({ msg, level }); } },
     DB: {
       q: async () => [],
@@ -117,10 +118,18 @@ export function makeFakeLogseq(settings = {}) {
       },
     },
     Editor: {
-      getTagObjects: async (tag) => [...blocks.values()].filter((b) => b.tags.has(tag.toLowerCase())).map((b) => ({ uuid: b.uuid, id: b.id, title: b.title })),
+      // Comme Logseq : un uuid désigne la classe ; un titre désigne une page, et
+      // échoue si une page homonyme non-classe existe (api.ambiguousTagTitle).
+      getTagObjects: async (tag) => {
+        const byUuid = [...pages.values()].find((x) => x.uuid === tag && x.isTag);
+        if (!byUuid && api.ambiguousTagTitle) throw new Error('Not a tag');
+        const name = (byUuid ? byUuid.name : tag).toLowerCase();
+        return [...blocks.values()].filter((b) => b.tags.has(name)).map((b) => ({ uuid: b.uuid, id: b.id, title: b.title }));
+      },
       getBlock: async (uuid) => { const b = blocks.get(uuid); return b && { uuid: b.uuid, id: b.id, title: b.title, page: { id: b.page ?? 0 }, children: [] }; },
       getBlockProperties: async (uuid) => ({ ...blocks.get(uuid).props }),
       getProperty: async (name) => registry.get(name) || null,
+      getPageBlocksTree: async () => [],
       upsertProperty: async (name, schema) => { registry.set(name, { ident: `:plugin.property.logseq-github-sync/${name}`, schema }); },
       upsertBlockProperty: async (uuid, key, value) => {
         if (api.refNumbers && typeof value === 'number' && registry.get(key.replace(/^.*\//, ''))?.schema?.type === 'number') {

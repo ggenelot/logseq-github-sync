@@ -105,9 +105,11 @@ export function retitle(content, title) {
 
 const blockContent = (block) => block?.title ?? block?.content ?? '';
 
-async function tagObjects(tag) {
+// getTagObjects(nom) cherche une *page* de ce nom : si la page « projet » n'est pas la
+// classe, Logseq répond « Not a tag ». Avec l'uuid de la classe, pas d'ambiguïté.
+export async function tagObjects(tag) {
   try {
-    return (await logseq.Editor.getTagObjects(tag)) || [];
+    return (await logseq.Editor.getTagObjects(await findTagUuid(tag))) || [];
   } catch (err) {
     console.warn(`[github-sync] getTagObjects("${tag}") a échoué`, err);
     return [];
@@ -117,7 +119,7 @@ async function tagObjects(tag) {
 // Tous les nœuds #projet et #PR (on ne suppose pas que #projet remonte son sous-tag).
 // Blocs taggés par la classe (Datalog sur l'uuid de la classe : getTagObjects(nom)
 // peut ne rien renvoyer sur un graphe où le nom est ambigu).
-async function classMembers(tag) {
+export async function classMembers(tag) {
   let classUuid;
   try {
     classUuid = await findTagUuid(tag);
@@ -272,9 +274,9 @@ const bare = (ident) => String(ident).replace(/^:/, '');
 
 // Une requête à une seule variable (:find ?x) peut revenir aplatie (['a', 'b'])
 // ou en tuples ([['a'], ['b']]) selon la version de Logseq.
-const one = (row) => (Array.isArray(row) ? row[0] : row);
+export const one = (row) => (Array.isArray(row) ? row[0] : row);
 
-async function q(query) {
+export async function q(query) {
   try {
     return (await logseq.DB.datascriptQuery(query)) || [];
   } catch (err) {
