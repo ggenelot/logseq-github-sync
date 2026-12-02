@@ -23,6 +23,12 @@ export function makeFakeLogseq(settings = {}) {
     registry,
     settings,
     userProps: {},
+    // Mode « vrai graphe » : un nombre est stocké comme entité valeur {id}, que
+    // getBlockProperties renvoie telle quelle ; seul Datalog donne le contenu.
+    refNumbers: false,
+    valueAttr: ':logseq.property/value',
+    values: new Map(),
+    valueOf(v) { return v && typeof v === 'object' ? api.values.get(v.id) : v; },
     closed: {
       ':logseq.property/status': ['backlog', 'todo', 'doing', 'done', 'canceled'].map((x, i) => ({ id: 700 + i, uuid: `st-${x}`, title: x[0].toUpperCase() + x.slice(1), ident: `logseq.property/status.${x}` })),
     },
@@ -65,8 +71,13 @@ export function makeFakeLogseq(settings = {}) {
             ...Object.entries(api.userProps).filter(([, u]) => u.title === name).map(([ident, u]) => [ident, u.many ? ':db.cardinality/many' : ':db.cardinality/one']),
           ];
         }
-        if ((m = q.match(/\[\?b (\S+) \?v\] \[\?b :block\/uuid \?u\] \[\?v :property\.value\/content \?c\]/))) {
-          return [...blocks.values()].filter((b) => typeof b.props[m[1]] === 'number').map((b) => [b.uuid, b.props[m[1]]]);
+        if ((m = q.match(/\[\?b (\S+) \?v\] \[\?b :block\/uuid \?u\] \[\?v (\S+) \?c\]/))) {
+          if (m[2] !== api.valueAttr) return [];
+          return [...blocks.values()].filter((b) => b.props[m[1]] !== undefined)
+            .map((b) => [b.uuid, api.valueOf(b.props[m[1]])]).filter(([, v]) => typeof v === 'number');
+        }
+        if ((m = q.match(/\[:find \?u :where \[\?b (\S+) _\] \[\?b :block\/uuid \?u\]\]/))) {
+          return [...blocks.values()].filter((b) => b.props[m[1]] !== undefined).map((b) => [b.uuid]);
         }
         if ((m = q.match(/\[\?p :db\/ident (\S+)\] \[\?v :block\/closed-value-property/))) {
           return (api.closed[m[1]] || []).map((c) => [c.id, c.uuid, c.title, c.ident ? `:${c.ident}` : ':none']);
@@ -85,11 +96,18 @@ export function makeFakeLogseq(settings = {}) {
     },
     Editor: {
       getTagObjects: async (tag) => [...blocks.values()].filter((b) => b.tags.has(tag.toLowerCase())).map((b) => ({ uuid: b.uuid, id: b.id, title: b.title })),
-      getBlock: async (uuid) => { const b = blocks.get(uuid); return b && { uuid: b.uuid, id: b.id, title: b.title }; },
+      getBlock: async (uuid) => { const b = blocks.get(uuid); return b && { uuid: b.uuid, id: b.id, title: b.title, page: { id: b.page ?? 0 }, children: [] }; },
       getBlockProperties: async (uuid) => ({ ...blocks.get(uuid).props }),
       getProperty: async (name) => registry.get(name) || null,
       upsertProperty: async (name, schema) => { registry.set(name, { ident: `:plugin.property.logseq-github-sync/${name}`, schema }); },
-      upsertBlockProperty: async (uuid, key, value) => { blocks.get(uuid).props[key] = value; },
+      upsertBlockProperty: async (uuid, key, value) => {
+        if (api.refNumbers && typeof value === 'number' && registry.get(key.replace(/^.*\//, ''))?.schema?.type === 'number') {
+          const id = nextId++;
+          api.values.set(id, value);
+          value = { id };
+        }
+        blocks.get(uuid).props[key] = value;
+      },
       removeBlockProperty: async (uuid, key) => { delete blocks.get(uuid).props[key]; },
       updateBlock: async (uuid, content) => { blocks.get(uuid).title = content; },
       getPage: async (name) => pages.get(name.toLowerCase()) || null,

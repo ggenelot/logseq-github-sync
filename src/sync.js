@@ -41,16 +41,16 @@ export async function runSync({ quiet = false } = {}) {
 
   // pr-number lus aussi dans la base : un nœud que getTagObjects ne renvoie pas encore
   // (ou dont getBlockProperties renvoie la référence) ne doit pas être réimporté.
-  const graphNumbers = await queryNumbers();
-  let nodes = withNumbers(await getProjectNodes(), graphNumbers);
+  const graph = await queryNumbers();
+  let nodes = withNumbers(await getProjectNodes(), graph.numbers);
   const warnings = new Set();
-  const created = await importMissing(nodes, items, s, warnings, graphNumbers);
+  const created = await importMissing(nodes, items, s, warnings, graph);
   const imported = created.length;
   if (imported > 0) {
-    const fresh = withNumbers(await getProjectNodes(), await queryNumbers());
+    const fresh = await getProjectNodes();
     const seen = new Set(fresh.map((n) => n.uuid));
     for (const uuid of created) if (!seen.has(uuid)) fresh.push(await readNode(uuid));
-    nodes = withNumbers(fresh, await queryNumbers());
+    nodes = withNumbers(fresh, (await queryNumbers()).numbers);
   }
   console.log('[github-sync]', { nodes: nodes.length, linked: nodes.filter((n) => n.number !== null).length, imported });
 
@@ -106,7 +106,16 @@ function withNumbers(nodes, graphNumbers) {
   return nodes;
 }
 
-async function importMissing(nodes, items, s, warnings, graphNumbers) {
+async function importMissing(nodes, items, s, warnings, graph) {
+  const graphNumbers = graph.numbers;
+  // Un pr-number présent mais illisible : on n'importe rien, sinon doublons.
+  const unreadable = nodes.filter((n) => n.hasNumberProp && n.number === null);
+  const unreadableInDb = [...graph.present].filter((u) => !graphNumbers.has(u) && !nodes.some((n) => n.uuid === u && n.number !== null));
+  if (unreadable.length || unreadableInDb.length) {
+    warnings.add(`import suspendu : ${Math.max(unreadable.length, unreadableInDb.length)} pr-number illisible(s)`);
+    console.warn('[github-sync] pr-number illisibles', unreadable.map((n) => ({ uuid: n.uuid, raw: readProp(n.props, P.number) })), unreadableInDb);
+    return [];
+  }
   const known = new Set([...nodes.map((n) => n.number).filter((n) => n !== null), ...graphNumbers.values()]);
   const todo = [...items.values()].filter((i) => !known.has(i.number) && (i.state === 'open' || s.importClosed));
   if (!todo.length) return [];

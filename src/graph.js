@@ -128,6 +128,30 @@ export async function getProjectNodes() {
   return nodes;
 }
 
+const VALUE_KEYS = ['value', 'content', 'logseq.property/value', ':logseq.property/value', 'property.value/content', ':property.value/content'];
+
+function numberFromObject(o) {
+  for (const k of VALUE_KEYS) {
+    const n = normalizeNumber(o?.[k]);
+    if (n !== null) return n;
+  }
+  return null;
+}
+
+// pr-number tel que renvoyé par l'API : nombre, texte, ou entité valeur ({id}).
+// Un id d'entité n'est jamais pris pour un numéro.
+export async function readNumber(raw) {
+  const v = Array.isArray(raw) ? raw[0] : raw;
+  if (v === null || v === undefined) return null;
+  if (typeof v !== 'object') return normalizeNumber(v);
+  const direct = numberFromObject(v);
+  if (direct !== null) return direct;
+  const id = v.id ?? v['db/id'] ?? v[':db/id'];
+  if (id == null) return null;
+  const block = await logseq.Editor.getBlock(id).catch(() => null);
+  return numberFromObject(block) ?? normalizeNumber(block?.title);
+}
+
 export async function readNode(blockOrUuid) {
   const block = typeof blockOrUuid === 'string' ? await logseq.Editor.getBlock(blockOrUuid) : blockOrUuid;
   const props = (await logseq.Editor.getBlockProperties(block.uuid)) ?? {};
@@ -138,7 +162,8 @@ export async function readNode(blockOrUuid) {
     content,
     title: cleanTitle(content),
     props,
-    number: normalizeNumber(readProp(props, P.number)),
+    number: await readNumber(readProp(props, P.number)),
+    hasNumberProp: readProp(props, P.number) !== undefined,
   };
 }
 
@@ -226,15 +251,21 @@ export async function propertyIdents(name) {
 
 // pr-number de tous les blocs du graphe, taggés ou non, lu dans la base : la valeur
 // d'une propriété nombre est une entité (:property.value/content).
+// Renvoie { numbers: Map uuid → numéro, present: Set des uuid qui ont un pr-number }.
 export async function queryNumbers() {
   const out = new Map();
+  const present = new Set();
   for (const { ident } of await propertyIdents(P.number)) {
-    for (const [u, c] of await q(`[:find ?u ?c :where [?b ${ident} ?v] [?b :block/uuid ?u] [?v :property.value/content ?c]]`)) {
-      const n = normalizeNumber(c);
-      if (n !== null) out.set(String(u), n);
+    for (const [u] of await q(`[:find ?u :where [?b ${ident} _] [?b :block/uuid ?u]]`)) present.add(String(u));
+    // Selon la version de Logseq, le contenu est sous :logseq.property/value ou :property.value/content.
+    for (const attr of [':logseq.property/value', ':property.value/content']) {
+      for (const [u, c] of await q(`[:find ?u ?c :where [?b ${ident} ?v] [?b :block/uuid ?u] [?v ${attr} ?c]]`)) {
+        const n = normalizeNumber(c);
+        if (n !== null) out.set(String(u), n);
+      }
     }
   }
-  return out;
+  return { numbers: out, present };
 }
 
 // Valeurs fixes d'une propriété : [{ id, uuid, title, ident }].
