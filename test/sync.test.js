@@ -324,7 +324,7 @@ describe('champs du GitHub Project', () => {
 
     const mois = ls.find('Décembre : plan détaillé');
     mois.props[ls.ident('niveau')] = 'Mois';
-    obj.props[ls.ident('échéance')] = '2027-07-15';
+    ls.setDate(obj.uuid, 'échéance', '2027-07-15');
     await runSync();
     expect(gh.project.items.get(2).values).toEqual({ Niveau: 'mois' });
     expect(gh.project.items.get(1).values['Target date']).toBe('2027-07-15');
@@ -335,13 +335,69 @@ describe('champs du GitHub Project', () => {
     expect(gh.writes().length).toBe(writes);
   });
 
+  it('ancienne propriété texte convertie en date, valeurs reprises, rien envoyé', async () => {
+    seedCalendar();
+    await runSync();
+    ls.registry.get('échéance').schema = { type: 'default' }; // état avant cette version
+    const obj = ls.find('Chapitre méthode v1');
+    gh.project.items.set(1, { id: 'item-1', values: { 'Target date': '2027-06-30' } });
+    obj.props[ls.ident('échéance')] = '2027-06-30';
+    obj.props[ls.ident('échéance-synced')] = '2027-06-30';
+    const mois = ls.find('Décembre : plan détaillé');
+    mois.props[ls.ident('échéance')] = 'fin juin';
+    mois.props[ls.ident('échéance-synced')] = 'fin juin';
+    gh.project.items.set(2, { id: 'item-2', values: { 'Target date': '2027-06-15' } });
+    const before = gh.writes().length;
+    await runSync();
+    expect(ls.registry.get('échéance').schema.type).toBe('date');
+    expect(ls.prop(obj.uuid, 'échéance')).toBe('2027-06-30');
+    expect(ls.prop(mois.uuid, 'échéance')).toBe('2027-06-15'); // illisible : repris du Project
+    expect(gh.writes().length).toBe(before);
+    expect(ls.messages.at(-1).msg).toMatch(/converti en date/);
+  });
+
+  it('Status du Project ↔ statut Logseq', async () => {
+    gh.project.fields.push({ id: 'F-status', name: 'Status', dataType: 'SINGLE_SELECT', options: [{ id: 's-todo', name: 'Todo' }, { id: 's-prog', name: 'In progress' }, { id: 's-done', name: 'Done' }] });
+    seedCalendar();
+    gh.project.items.set(1, { id: 'item-1', values: { Status: 'In progress' } });
+    await runSync();
+    const obj = ls.find('Chapitre méthode v1');
+    expect(ls.status(obj.uuid)).toBe('doing');
+
+    obj.props[':logseq.property/status'] = 703; // Done
+    await runSync();
+    expect(gh.project.items.get(1).values.Status).toBe('Done');
+    expect(gh.issues.get(1).state).toBe('closed');
+
+    const writes = gh.writes().length;
+    await runSync();
+    expect(gh.writes().length).toBe(writes);
+  });
+
+  it('statut Logseq sans équivalent (Backlog) : le Project garde la main', async () => {
+    gh.project.fields.push({ id: 'F-status', name: 'Status', dataType: 'SINGLE_SELECT', options: [{ id: 's-todo', name: 'Todo' }, { id: 's-prog', name: 'In progress' }, { id: 's-done', name: 'Done' }] });
+    seedCalendar();
+    await runSync();
+    const obj = ls.find('Chapitre méthode v1');
+    obj.props[':logseq.property/status'] = 700; // Backlog
+    gh.project.items.set(1, { id: 'item-1', values: { Status: 'Todo' } });
+    await runSync();
+    expect(ls.status(obj.uuid)).toBe('backlog');
+    expect(gh.project.items.get(1).values.Status).toBe('Todo');
+    gh.project.items.get(1).values.Status = 'In progress';
+    await runSync();
+    expect(ls.status(obj.uuid)).toBe('doing');
+  });
+
   it('option inconnue : erreur sur le nœud, rien envoyé', async () => {
+    const { loadReport } = await import('../src/report.js');
     seedCalendar();
     await runSync();
     const obj = ls.find('Chapitre méthode v1');
     obj.props[ls.ident('niveau')] = 'semaine';
     await runSync();
     expect(ls.prop(obj.uuid, 'sync-error')).toMatch(/« semaine » n'est pas une option/);
+    expect(loadReport().erreurs).toEqual([{ numero: 1, titre: 'Chapitre méthode v1', erreur: expect.stringMatching(/semaine/) }]);
   });
 
   it('Project inaccessible : avertissement, le reste est synchronisé', async () => {
@@ -468,6 +524,7 @@ describe('diagnostic', () => {
     expect(report.tag_projet.getTagObjects_par_uuid.total).toBeGreaterThan(0);
     expect(report.noeuds.avec_numero).toBe(3);
     expect(report.pr_number_en_base.blocs).toBe(3);
+    expect(report.derniere_synchro.message).toMatch(/3 synchronisés/);
     expect(JSON.stringify(report)).not.toContain('ghp_SECRET123');
   });
 });

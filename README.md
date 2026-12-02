@@ -12,7 +12,8 @@ Plugin Logseq (graphe DB) : synchronise les projets `#projet` avec les issues et
 | `pr-body` | corps |
 | `projet-parent` (nœud) | sous-issue ; pour une PR, premier « Closes #n » |
 | statut natif (Done, Canceled, autre) | fermée (terminée), fermée (non prévue), ouverte ; PR mergée = Done |
-| `niveau`, `priorité`, `début`, `échéance` (configurable) | champs du GitHub Project (Niveau, Priorité, Start date, Target date) |
+| `niveau`, `priorité`, `début`, `échéance` (configurable) | champs du GitHub Project (Niveau, Priorité, Start date, Target date) ; champ date = propriété Logseq de type date |
+| statut Todo / Doing / Done (issues) | champ Status du Project : Todo / In progress / Done |
 
 ## Commandes
 
@@ -21,7 +22,7 @@ Plugin Logseq (graphe DB) : synchronise les projets `#projet` avec les issues et
   2. GitHub → Logseq : `pr-type`, `pr-state`, `pr-url`, `pr-updated-at`, `pr-labels`, `pr-branch`, `pr-milestone` ;
   3. titre, corps, parent, statut et champs du Project dans les deux sens, par fusion 3 voies.
 - **GitHub : supprimer les doublons importés** (palette) : pour un même `pr-number`, garde le nœud hors de la page d'import (sinon le plus ancien) et supprime les autres blocs de la page d'import sans enfants.
-- **GitHub : diagnostic** (palette) : écrit dans la page « GitHub diagnostic » ce que le graphe et GitHub renvoient réellement (version de Logseq, classes, propriétés, nœuds trouvés, champs du Project). Ne modifie rien d'autre ; le token n'y figure pas.
+- **GitHub : diagnostic** (palette) : écrit dans la page « GitHub diagnostic » ce que le graphe et GitHub renvoient réellement (compte rendu de la dernière synchronisation avec ses avertissements et les nœuds en erreur, version de Logseq, classes, propriétés, nœuds trouvés, champs du Project). Ne modifie rien d'autre ; le token n'y figure pas.
 - **GitHub : créer une issue / une PR pour ce projet** (commande `/` ou clic droit sur la puce) : crée l'issue, ou la branche puis la PR (avec « Closes #n » si le projet a un parent), puis synchronise.
 
 ## Règles
@@ -36,6 +37,8 @@ Plugin Logseq (graphe DB) : synchronise les projets `#projet` avec les issues et
 - Statut d'un nœud jamais synchronisé : Done/Canceled face à une issue ouverte = conflit.
 - Même numéro sur deux nœuds : les deux en erreur.
 - Jamais de merge ni de modification de labels sur GitHub.
+- Status du Project : un statut Logseq sans équivalent (Backlog, waiting…) n'est pas envoyé ; le Project garde alors la main. Premier passage : un projet sans statut ou en Todo prend le Status du Project.
+- Champ date : une ancienne propriété texte est convertie en date (valeurs reprises ; une valeur illisible est reprise du Project).
 - Champs du Project : choix unique = nom d'une option existante, date = AAAA-MM-JJ ; un élément absent du Project y est ajouté quand Logseq a une valeur. Project inaccessible : avertissement, le reste est synchronisé.
 - `pr-number`, statut et valeurs fixes sont lus et vérifiés dans la base (requêtes Datalog), pas seulement via l'API des propriétés.
 - Classes `projet` et `PR` désignées par leur uuid (un titre peut désigner une page homonyme qui n'est pas une classe : « Not a tag »).

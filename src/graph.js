@@ -24,6 +24,7 @@ export const P = {
   parent: 'projet-parent',
   parentSynced: 'projet-parent-synced',
   statusSynced: 'statut-synced',
+  projectStatusSynced: 'statut-project-synced',
   status: 'sync-status',
   error: 'sync-error',
   lastSyncedAt: 'last-synced-at',
@@ -46,6 +47,7 @@ const SCHEMA = {
   [P.parent]: { type: 'node', cardinality: 'one', hide: false, public: true },
   [P.parentSynced]: hidden('default'),
   [P.statusSynced]: hidden('default'),
+  [P.projectStatusSynced]: hidden('default'),
   [P.status]: hidden('default'),
   [P.error]: hidden('default'),
   [P.lastSyncedAt]: hidden('default'),
@@ -370,4 +372,85 @@ export const STATUS_IDENT = ':logseq.property/status';
 export async function readStatuses() {
   const rows = await q(`[:find ?u ?i :where [?b ${STATUS_IDENT} ?s] [?s :db/ident ?i] [?b :block/uuid ?u]]`);
   return new Map(rows.map(([u, i]) => [String(u), bare(i).replace('logseq.property/status.', '')]));
+}
+
+// ---- Dates : propriété de type date = référence à une page de journal ----
+
+const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const dayToIso = (d) => { const s = String(d); return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`; };
+
+async function identOf(name) {
+  const prop = await logseq.Editor.getProperty(name).catch(() => null);
+  return prop?.ident ? kw(prop.ident) : null;
+}
+
+// Date d'un bloc (AAAA-MM-JJ), lue dans la base : '' si absente.
+export async function readDate(uuid, name) {
+  const ident = await identOf(name);
+  if (!ident) return '';
+  const rows = await q(`[:find ?d :where [?b :block/uuid #uuid ${edn(uuid)}] [?b ${ident} ?j] [?j :block/journal-day ?d]]`);
+  return rows.length ? dayToIso(one(rows[0])) : '';
+}
+
+// id de la page de journal du jour, créée si besoin.
+async function journalId(iso) {
+  const day = iso.replaceAll('-', '');
+  const find = async () => one((await q(`[:find ?e :where [?e :block/journal-day ${day}]]`))[0]);
+  let id = await find();
+  if (id == null) {
+    const page = await logseq.Editor.createJournalPage(iso);
+    id = page?.id ?? (await find());
+  }
+  if (id == null) throw new Error(`page de journal ${iso} introuvable`);
+  return id?.id ?? id;
+}
+
+export async function setDate(uuid, name, iso) {
+  if ((await readDate(uuid, name)) === iso) return false;
+  const ident = await identOf(name);
+  if (!iso) {
+    await logseq.Editor.removeBlockProperty(uuid, ident || name);
+    return true;
+  }
+  if (!ISO_RE.test(iso)) throw new Error(`date invalide : ${iso}`);
+  await logseq.Editor.upsertBlockProperty(uuid, ident || name, await journalId(iso));
+  return true;
+}
+
+// Propriété `name` de type date. Logseq interdit de changer le type d'une propriété
+// qui a des valeurs : on relit les valeurs texte, on recrée la propriété en date et on
+// les réécrit. Une valeur non réécrite perd sa baseline (`name-synced`) : la sync
+// suivante la reprendra du Project au lieu d'y envoyer un vide.
+export async function ensureDateProperty(name) {
+  const prop = await logseq.Editor.getProperty(name).catch(() => null);
+  const type = prop?.type ?? prop?.schema?.type;
+  if (type === 'date') return { migrated: 0, lost: 0 };
+  const schema = { type: 'date', cardinality: 'one', hide: false, public: true };
+  if (!prop) {
+    await logseq.Editor.upsertProperty(name, schema);
+    return { migrated: 0, lost: 0 };
+  }
+  const ident = kw(prop.ident);
+  const old = await q(`[:find ?u ?t :where [?b ${ident} ?v] [?b :block/uuid ?u] [?v :block/title ?t]]`);
+  const used = await q(`[:find ?b :where [?b ${ident} _]]`);
+  if (!used.length) {
+    await logseq.Editor.upsertProperty(name, schema); // sans valeur, le type peut changer
+    return { migrated: 0, lost: 0 };
+  }
+  await logseq.Editor.removeProperty(name);
+  await logseq.Editor.upsertProperty(name, schema);
+  let migrated = 0;
+  let lost = 0;
+  for (const [u, t] of old) {
+    const iso = String(t).trim();
+    try {
+      if (!ISO_RE.test(iso)) throw new Error('pas une date');
+      await setDate(String(u), name, iso);
+      migrated++;
+    } catch {
+      lost++;
+      await logseq.Editor.removeBlockProperty(String(u), await writeKey(`${name}-synced`)).catch(() => {});
+    }
+  }
+  return { migrated, lost };
 }
