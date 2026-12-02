@@ -9,11 +9,25 @@ import { getSettings } from './settings.js';
 
 const PAGE = 'GitHub diagnostic';
 
+const TIMEOUT_MS = 30000;
+let stepNo = 0;
+
+// Chaque étape est journalisée et limitée dans le temps : un appel à l'API qui ne
+// répond jamais ne doit pas bloquer tout le diagnostic.
 async function step(fn) {
+  const n = ++stepNo;
+  console.log(`[github-sync] diagnostic : étape ${n}…`);
+  let timer;
   try {
-    return await fn();
+    return await Promise.race([
+      fn(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`pas de réponse après ${TIMEOUT_MS / 1000} s`)), TIMEOUT_MS); }),
+    ]);
   } catch (err) {
+    console.warn(`[github-sync] diagnostic : étape ${n} en échec`, err);
     return { erreur: String(err?.message || err) };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -22,6 +36,7 @@ const sample = (arr, n = 3) => (Array.isArray(arr) ? { total: arr.length, exempl
 // Ce que le graphe et GitHub renvoient réellement, sans rien modifier hors de la page
 // « GitHub diagnostic ». Le token n'est jamais écrit.
 export async function collectDiagnostic() {
+  stepNo = 0;
   const raw = logseq.settings || {};
   const s = getSettings();
   const out = {};
@@ -104,10 +119,7 @@ export async function collectDiagnostic() {
   return out;
 }
 
-export async function runDiagnostic() {
-  const report = await collectDiagnostic();
-  const json = JSON.stringify(report, null, 2);
-  console.log('[github-sync] diagnostic', report);
+async function writePage(lines) {
   let page = await logseq.Editor.getPage(PAGE).catch(() => null);
   if (page) {
     for (const b of (await logseq.Editor.getPageBlocksTree(PAGE).catch(() => [])) || []) {
@@ -116,8 +128,24 @@ export async function runDiagnostic() {
   } else {
     page = await logseq.Editor.createPage(PAGE, {}, { redirect: false });
   }
-  await logseq.Editor.appendBlockInPage(page.uuid || PAGE, `Diagnostic du ${new Date().toLocaleString('fr-FR')} : copier le bloc ci-dessous et l'envoyer à Claude.`);
-  await logseq.Editor.appendBlockInPage(page.uuid || PAGE, '```json\n' + json + '\n```');
-  await logseq.UI.showMsg(`Diagnostic écrit dans la page « ${PAGE} ».`, 'success');
+  for (const line of lines) await logseq.Editor.appendBlockInPage(page?.uuid || PAGE, line);
+}
+
+export async function runDiagnostic() {
+  console.log('[github-sync] diagnostic : début');
+  await logseq.UI.showMsg('Diagnostic en cours (jusqu’à une minute)…', 'info');
+  const report = await collectDiagnostic();
+  const json = JSON.stringify(report, null, 2);
+  console.log('[github-sync] diagnostic : résultat\n' + json);
+  try {
+    await writePage([
+      `Diagnostic du ${new Date().toLocaleString('fr-FR')} : copier le bloc ci-dessous et l'envoyer à Claude.`,
+      '```json\n' + json + '\n```',
+    ]);
+    await logseq.UI.showMsg(`Diagnostic écrit dans la page « ${PAGE} ».`, 'success');
+  } catch (err) {
+    console.error('[github-sync] diagnostic : page non écrite', err);
+    await logseq.UI.showMsg('Page de diagnostic non écrite : le résultat est dans la console (Ctrl+Maj+I).', 'warning');
+  }
   return report;
 }
