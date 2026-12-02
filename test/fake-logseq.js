@@ -22,6 +22,14 @@ export function makeFakeLogseq(settings = {}) {
     messages,
     registry,
     settings,
+    userProps: {},
+    closed: {
+      ':logseq.property/status': ['backlog', 'todo', 'doing', 'done', 'canceled'].map((x, i) => ({ id: 700 + i, uuid: `st-${x}`, title: x[0].toUpperCase() + x.slice(1), ident: `logseq.property/status.${x}` })),
+    },
+    status(uuid) {
+      const id = blocks.get(uuid).props[':logseq.property/status'];
+      return api.closed[':logseq.property/status'].find((c) => c.id === id)?.ident.split('.').pop();
+    },
     addBlock({ title, tags = ['projet'], props = {} }) {
       const uuid = `b-${nextId}`;
       const block = { uuid, id: nextId++, title, tags: new Set(tags.map((t) => t.toLowerCase())), props: { ...props } };
@@ -41,11 +49,38 @@ export function makeFakeLogseq(settings = {}) {
     DB: {
       q: async () => [],
       datascriptQuery: async (q) => {
+        if (api.queryResult) {
+          const r = api.queryResult(q);
+          if (r !== undefined) return r;
+        }
         if (q.includes(':logseq.class/Tag')) {
           // Une page homonyme non-classe, puis les vraies classes.
           return [['00000002-fake', 'projet', ':none'], ...[...pages.values()].filter((p) => p.isTag).map((p) => [p.uuid, p.name, `:user.class/${p.name}-x`])];
         }
-        return api.queryResult ? api.queryResult(q) : [];
+        let m;
+        if ((m = q.match(/\[\?p :block\/title "([^"]+)"\] \[\?p :logseq\.property\/type _\]/))) {
+          const name = m[1];
+          return [
+            ...[...registry.entries()].filter(([n]) => n === name).map(([, r]) => [r.ident, r.schema?.cardinality === 'many' ? ':db.cardinality/many' : ':db.cardinality/one']),
+            ...Object.entries(api.userProps).filter(([, u]) => u.title === name).map(([ident, u]) => [ident, u.many ? ':db.cardinality/many' : ':db.cardinality/one']),
+          ];
+        }
+        if ((m = q.match(/\[\?b (\S+) \?v\] \[\?b :block\/uuid \?u\] \[\?v :property\.value\/content \?c\]/))) {
+          return [...blocks.values()].filter((b) => typeof b.props[m[1]] === 'number').map((b) => [b.uuid, b.props[m[1]]]);
+        }
+        if ((m = q.match(/\[\?p :db\/ident (\S+)\] \[\?v :block\/closed-value-property/))) {
+          return (api.closed[m[1]] || []).map((c) => [c.id, c.uuid, c.title, c.ident ? `:${c.ident}` : ':none']);
+        }
+        if ((m = q.match(/#uuid "([^"]+)"\] \[\?b (\S+) \?v\] \[\?v :block\/title/))) {
+          const v = blocks.get(m[1])?.props[m[2]];
+          const ids = Array.isArray(v) ? v : v === undefined ? [] : [v];
+          return ids.map((id) => (api.closed[m[2]] || []).find((c) => c.id === id)).filter(Boolean).map((c) => [c.title]);
+        }
+        if (q.includes(':logseq.property/status ?s] [?s :db/ident ?i]')) {
+          return [...blocks.values()].filter((b) => b.props[':logseq.property/status'] !== undefined)
+            .map((b) => [b.uuid, `:${api.closed[':logseq.property/status'].find((c) => c.id === b.props[':logseq.property/status']).ident}`]);
+        }
+        return [];
       },
     },
     Editor: {
@@ -87,6 +122,7 @@ export function makeFakeGithub(repo) {
   };
   const toIssue = (i) => ({
     number: i.number, id: i.id, title: i.title, body: i.body, state: i.state,
+    state_reason: i.state === 'closed' ? i.stateReason || 'completed' : null,
     html_url: `https://github.com/${repo}/${i.pr ? 'pull' : 'issues'}/${i.number}`,
     updated_at: '2026-12-01T00:00:00Z',
     labels: i.labels.map((name) => ({ name })),
@@ -109,7 +145,9 @@ export function makeFakeGithub(repo) {
       return json([...issues.values()].filter((i) => i.pr).map((i) => ({ number: i.number, head: { ref: i.branch }, merged_at: i.merged ? 'x' : null })));
     }
     if (method === 'PATCH' && (m = path.match(/^\/issues\/(\d+)$/))) {
-      Object.assign(issues.get(Number(m[1])), body);
+      const i = issues.get(Number(m[1]));
+      Object.assign(i, body);
+      if (body.state_reason) i.stateReason = body.state_reason;
       return json({});
     }
     if (method === 'POST' && (m = path.match(/^\/issues\/(\d+)\/sub_issues$/))) {
@@ -120,6 +158,16 @@ export function makeFakeGithub(repo) {
     if (method === 'DELETE' && (m = path.match(/^\/issues\/(\d+)\/sub_issue$/))) {
       const child = [...issues.values()].find((i) => i.id === body.sub_issue_id);
       child.parent = null;
+      return json({});
+    }
+    if (method === 'POST' && (m = path.match(/^\/issues\/(\d+)\/labels$/))) {
+      const i = issues.get(Number(m[1]));
+      i.labels = [...new Set([...i.labels, ...body.labels])];
+      return json({});
+    }
+    if (method === 'DELETE' && (m = path.match(/^\/issues\/(\d+)\/labels\/(.+)$/))) {
+      const i = issues.get(Number(m[1]));
+      i.labels = i.labels.filter((l) => l !== decodeURIComponent(m[2]));
       return json({});
     }
     if (method === 'POST' && path === '/issues') return json(toIssue(issues.get(add({ title: body.title, body: body.body }))));

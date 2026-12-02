@@ -4,10 +4,10 @@
 //  3. Fusion 3 voies : titre (titre du bloc), corps (pr-body), parent (projet-parent).
 // Les projets sans pr-number et ceux renvoyés par la requête d'exclusion ne sont jamais touchés.
 
-import { GithubApiError, addSubIssue, fetchAll, removeSubIssue, updateIssue } from './github.js';
-import { normalizeItems, resolve3 } from './plan.js';
+import { GithubApiError, addLabels, addSubIssue, removeLabel, fetchAll, removeSubIssue, updateIssue } from './github.js';
+import { GITHUB_STATE, LEVEL_PREFIX, LOGSEQ_STATUS, levelFromLabels, githubStatus, logseqStatus, normalizeItems, resolve3 } from './plan.js';
 import {
-  P, TAG_PR, TAG_PROJECT, createNode, findTagUuid, ensureSchema, getProjectNodes, readProp, readRefId,
+  P, STATUS_IDENT, TAG_PR, TAG_PROJECT, closedValues, createNode, findTagUuid, queryNumbers, readNode, readStatuses, setClosedValue, ensureSchema, getProjectNodes, readProp, readRefId,
   readString, setParentRef, setProp, setTitle, setUserProperty,
 } from './graph.js';
 import { runExclusionQuery } from './query.js';
@@ -39,16 +39,30 @@ export async function runSync({ quiet = false } = {}) {
 
   await ensureSchema();
 
-  let nodes = await getProjectNodes();
+  // pr-number lus aussi dans la base : un nœud que getTagObjects ne renvoie pas encore
+  // (ou dont getBlockProperties renvoie la référence) ne doit pas être réimporté.
+  const graphNumbers = await queryNumbers();
+  let nodes = withNumbers(await getProjectNodes(), graphNumbers);
   const warnings = new Set();
-  const imported = await importMissing(nodes, items, s, warnings);
-  if (imported > 0) nodes = await getProjectNodes();
+  const created = await importMissing(nodes, items, s, warnings, graphNumbers);
+  const imported = created.length;
+  if (imported > 0) {
+    const fresh = withNumbers(await getProjectNodes(), await queryNumbers());
+    const seen = new Set(fresh.map((n) => n.uuid));
+    for (const uuid of created) if (!seen.has(uuid)) fresh.push(await readNode(uuid));
+    nodes = withNumbers(fresh, await queryNumbers());
+  }
+  console.log('[github-sync]', { nodes: nodes.length, linked: nodes.filter((n) => n.number !== null).length, imported });
 
   const active = nodes.filter((n) => n.number !== null && !excluded.has(n.uuid));
   const groups = new Map();
   for (const n of active) groups.set(n.number, [...(groups.get(n.number) || []), n]);
 
-  const ctx = { s, items, byNumber: new Map(), byId: new Map() };
+  const ctx = {
+    s, items, byNumber: new Map(), byId: new Map(),
+    statuses: await readStatuses(),
+    statusValues: await closedValues(STATUS_IDENT),
+  };
   for (const n of nodes) {
     if (n.id != null) ctx.byId.set(n.id, n);
     if (n.number !== null && !ctx.byNumber.has(n.number)) ctx.byNumber.set(n.number, n);
@@ -87,10 +101,15 @@ export async function runSync({ quiet = false } = {}) {
   return stats;
 }
 
-async function importMissing(nodes, items, s, warnings) {
-  const known = new Set(nodes.map((n) => n.number).filter((n) => n !== null));
+function withNumbers(nodes, graphNumbers) {
+  for (const n of nodes) if (graphNumbers.has(n.uuid)) n.number = graphNumbers.get(n.uuid);
+  return nodes;
+}
+
+async function importMissing(nodes, items, s, warnings, graphNumbers) {
+  const known = new Set([...nodes.map((n) => n.number).filter((n) => n !== null), ...graphNumbers.values()]);
   const todo = [...items.values()].filter((i) => !known.has(i.number) && (i.state === 'open' || s.importClosed));
-  if (!todo.length) return 0;
+  if (!todo.length) return [];
   let tagProject;
   let tagPr;
   try {
@@ -98,9 +117,9 @@ async function importMissing(nodes, items, s, warnings) {
     tagPr = todo.some((i) => i.kind === 'pr') ? await findTagUuid(TAG_PR) : null;
   } catch (err) {
     warnings.add(`import impossible : ${err.message}`);
-    return 0;
+    return [];
   }
-  let count = 0;
+  const created = [];
   for (const item of todo) {
     let block;
     try {
@@ -117,9 +136,9 @@ async function importMissing(nodes, items, s, warnings) {
         warnings.add(`${name}:: ${value} non appliqué (${err.message})`);
       }
     }
-    count++;
+    created.push(block.uuid);
   }
-  return count;
+  return created;
 }
 
 async function setStatus(node, status, error) {
@@ -167,12 +186,61 @@ async function syncNode(node, item, ctx) {
       afterPush.push([f.baseline, r.value]);
     }
   }
+  // Statut : Logseq (natif) ↔ état GitHub. Une PR ne se ferme ni ne se merge d'ici.
+  {
+    const L = logseqStatus(ctx.statuses.get(node.uuid));
+    const S = readString(node.props, P.statusSynced);
+    const G = githubStatus(item);
+    let r = resolve3(S, L, G);
+    if (!S) r = L === G ? { action: 'converged', value: G } : L === 'open' ? { action: 'pull', value: G } : { action: 'conflict' };
+    if (r.action === 'conflict') problems.push('conflit sur le statut');
+    else if (r.action === 'converged') mark(await setProp(node, P.statusSynced, r.value));
+    else if (r.action === 'pull') {
+      const target = ctx.statusValues.find((v) => v.ident === `logseq.property/status.${LOGSEQ_STATUS[r.value]}`);
+      try {
+        if (!target) throw new Error(`statut ${LOGSEQ_STATUS[r.value]} introuvable`);
+        mark(await setClosedValue(node.uuid, STATUS_IDENT, target));
+        mark(await setProp(node, P.statusSynced, r.value));
+      } catch (err) {
+        problems.push(`statut non écrit : ${err.message}`);
+      }
+    } else if (r.action === 'push') {
+      if (item.kind === 'pr') problems.push("statut d'une PR : se change sur GitHub (merge ou fermeture)");
+      else {
+        Object.assign(patch, GITHUB_STATE[r.value]);
+        afterPush.push([P.statusSynced, r.value]);
+      }
+    }
+  }
+
   if (Object.keys(patch).length) {
     try {
       await updateIssue(s.repo, s.token, item.number, patch);
       for (const [prop, value] of afterPush) mark(await setProp(node, prop, value));
     } catch (err) {
       problems.push(`envoi échoué : ${errMsg(err)}`);
+    }
+  }
+
+  // Niveau : propriété niveau ↔ label « niveau:… ».
+  {
+    const L = readString(node.props, P.level).trim();
+    const S = readString(node.props, P.levelSynced);
+    const G = levelFromLabels(item.labels);
+    const r = resolve3(S, L, G);
+    if (r.action === 'conflict') problems.push('conflit sur le niveau');
+    else if (r.action === 'pull') {
+      mark(await setProp(node, P.level, r.value));
+      mark(await setProp(node, P.levelSynced, r.value));
+    } else if (r.action === 'converged') mark(await setProp(node, P.levelSynced, r.value));
+    else if (r.action === 'push') {
+      try {
+        if (G) await removeLabel(s.repo, s.token, item.number, LEVEL_PREFIX + G);
+        if (r.value) await addLabels(s.repo, s.token, item.number, [LEVEL_PREFIX + r.value]);
+        mark(await setProp(node, P.levelSynced, r.value));
+      } catch (err) {
+        problems.push(`niveau non envoyé : ${errMsg(err)}`);
+      }
     }
   }
 
