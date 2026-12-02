@@ -380,8 +380,10 @@ const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const dayToIso = (d) => { const s = String(d); return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`; };
 
 async function identOf(name) {
-  const prop = await logseq.Editor.getProperty(name).catch(() => null);
-  return prop?.ident ? kw(prop.ident) : null;
+  const prop = await resolveProperty(name);
+  if (prop) return prop.ident;
+  const own = await logseq.Editor.getProperty(name).catch(() => null);
+  return own?.ident ? kw(own.ident) : null;
 }
 
 // Date d'un bloc (AAAA-MM-JJ), lue dans la base : '' si absente.
@@ -453,4 +455,83 @@ export async function ensureDateProperty(name) {
     }
   }
   return { migrated, lost };
+}
+
+// ---- Propriétés de l'utilisateur (ex. rôle, de type nœud) ----
+
+const OWN_NS = 'plugin.property.logseq-github-sync/';
+
+// Propriété Logseq portant ce nom. Celle de l'utilisateur (user.property/…) passe
+// avant celle du plugin : un réglage « rôle:: Domaine » vise la propriété rôle existante.
+export async function resolveProperty(name) {
+  const rows = await q(`[:find ?i ?ty ?card :where [?p :block/title ${edn(name)}] [?p :logseq.property/type ?ty] [?p :db/ident ?i] [?p :db/cardinality ?card]]`);
+  const list = rows.map(([i, ty, card]) => ({ ident: kw(i), type: bare(ty), many: String(card).includes('many'), own: kw(i).startsWith(`:${OWN_NS}`) }));
+  return list.find((p) => p.ident.startsWith(':user.property/')) || list.find((p) => p.own) || list.find((p) => !p.ident.startsWith(':logseq.')) || null;
+}
+
+const REF_TYPES = new Set(['node', 'page', 'default']);
+
+// Valeur affichée d'une propriété non gérée par le plugin : titre de la page ou du
+// bloc pointé, date AAAA-MM-JJ, '' si absente.
+export async function readUserValue(uuid, prop) {
+  if (prop.type === 'date') return readDate(uuid, prop.title || prop.name);
+  if (!REF_TYPES.has(prop.type)) throw new Error(`type ${prop.type} non géré`);
+  return (await readRefTitles(uuid, prop.ident))[0] || '';
+}
+
+async function propertyClasses(ident) {
+  return (await q(`[:find ?u :where [?p :db/ident ${ident}] [?p :logseq.property/classes ?c] [?c :block/uuid ?u]]`)).map((r) => String(one(r)));
+}
+
+// Page de ce titre (insensible à la casse), de préférence taggée par une classe de la
+// propriété ; créée (et taggée) si absente.
+async function pageIdFor(prop, title) {
+  const classes = await propertyClasses(prop.ident);
+  const name = edn(title.toLowerCase());
+  const rows = await q(`[:find ?e ?u :where [?e :block/name ${name}] [?e :block/uuid ?u]]`);
+  for (const [id, u] of rows) {
+    if (!classes.length) return id?.id ?? id;
+    const tagged = await q(`[:find ?c :where [?e :block/uuid #uuid ${edn(String(u))}] [?e :block/tags ?t] [?t :block/uuid ?c]]`);
+    if (tagged.some((r) => classes.includes(String(one(r))))) return id?.id ?? id;
+  }
+  if (rows.length) return rows[0][0]?.id ?? rows[0][0];
+  const page = await logseq.Editor.createPage(title, {}, { redirect: false });
+  if (!page) throw new Error(`page « ${title} » non créée`);
+  for (const c of classes) await logseq.Editor.addBlockTag(page.uuid, c).catch(() => {});
+  return page.id;
+}
+
+export async function writeUserValue(uuid, prop, value) {
+  if ((await readUserValue(uuid, prop)) === value) return false;
+  if (prop.type === 'date') return setDate(uuid, prop.title || prop.name, value);
+  if (!value) {
+    await logseq.Editor.removeBlockProperty(uuid, prop.ident);
+    return true;
+  }
+  const fixed = await closedValues(prop.ident);
+  if (fixed.length) {
+    const target = fixed.find((v) => v.title.toLowerCase() === value.toLowerCase());
+    if (!target) throw new Error(`« ${value} » n'est pas une valeur de ${prop.name}`);
+    return setClosedValue(uuid, prop.ident, target, prop.many);
+  }
+  const id = prop.type === 'default' ? value : await pageIdFor(prop, value);
+  await logseq.Editor.upsertBlockProperty(uuid, prop.ident, prop.many ? [id] : id, prop.many ? { reset: true } : {});
+  if ((await readUserValue(uuid, prop)).toLowerCase() !== value.toLowerCase()) throw new Error(`${prop.name} non relu après écriture`);
+  return true;
+}
+
+// Une version précédente créait sa propre propriété homonyme (texte) au lieu
+// d'utiliser celle de l'utilisateur. On la supprime, avec les baselines qu'elle a
+// laissées : sinon la première sync verrait un changement fictif et enverrait un vide.
+export async function dropShadowProperty(name) {
+  const own = await logseq.Editor.getProperty(name).catch(() => null);
+  if (!own?.ident || !kw(own.ident).startsWith(`:${OWN_NS}`)) return false;
+  await logseq.Editor.removeProperty(name);
+  const baseline = await logseq.Editor.getProperty(`${name}-synced`).catch(() => null);
+  if (baseline?.ident) {
+    for (const r of await q(`[:find ?u :where [?b ${kw(baseline.ident)} _] [?b :block/uuid ?u]]`)) {
+      await logseq.Editor.removeBlockProperty(String(one(r)), kw(baseline.ident)).catch(() => {});
+    }
+  }
+  return true;
 }

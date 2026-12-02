@@ -127,7 +127,7 @@ describe('projets perso et anciens nœuds', () => {
     expect(ls.messages.at(-1).level).toBe('error');
   });
 
-  it('ancien nœud #PR (propriétés d’un autre plugin) : réutilise ses propriétés, conflit si titres différents', async () => {
+  it('ancien nœud #PR (propriétés d’un autre plugin) : réutilise ses propriétés, son titre Logseq l’emporte', async () => {
     seedCalendar();
     const old = ls.addBlock({
       title: 'Rédiger le plan #PR',
@@ -139,8 +139,8 @@ describe('projets perso et anciens nœuds', () => {
     await runSync();
     expect(ls.find('Plan du chapitre méthode')).toBeUndefined();
     expect(old.props[':plugin.property.logseq-myst/pr-state']).toBe('open');
-    expect(ls.prop(old.uuid, 'sync-error')).toMatch(/conflit sur le titre/);
-    expect(gh.writes()).toEqual([]);
+    expect(ls.prop(old.uuid, 'sync-status')).toBe('ok');
+    expect(gh.issues.get(3).title).toBe('Rédiger le plan');
   });
 });
 
@@ -259,14 +259,14 @@ describe('statut', () => {
     expect(gh.writes()).toEqual([]);
   });
 
-  it('premier passage : Logseq Done et GitHub ouvert = conflit, rien envoyé', async () => {
+  it('premier passage : Logseq Done l’emporte sur une issue ouverte', async () => {
     seedCalendar();
     const old = ls.addBlock({ title: 'Chapitre méthode v1 #projet', props: { ':user.property/pr-number': 1 } });
     ls.registry.set('pr-number', { ident: ':user.property/pr-number' });
     setStatus(old.uuid, 'done');
     await runSync();
-    expect(ls.prop(old.uuid, 'sync-error')).toMatch(/conflit sur le statut/);
-    expect(gh.writes()).toEqual([]);
+    expect(ls.prop(old.uuid, 'sync-status')).toBe('ok');
+    expect(gh.issues.get(1).state).toBe('closed');
   });
 });
 
@@ -387,6 +387,48 @@ describe('champs du GitHub Project', () => {
     gh.project.items.get(1).values.Status = 'In progress';
     await runSync();
     expect(ls.status(obj.uuid)).toBe('doing');
+  });
+
+  it('doublon texte d’une version précédente : supprimé, pas de vide envoyé', async () => {
+    gh.project.fields.push({ id: 'F-dom', name: 'Domaine', dataType: 'SINGLE_SELECT', options: [{ id: 'd-mod', name: 'Modélisation' }] });
+    ls.settings.projectFields = 'rôle:: Domaine';
+    seedCalendar();
+    gh.project.items.set(1, { id: 'item-1', values: { Domaine: 'Modélisation' } });
+    await runSync(); // pas encore de propriété utilisateur : le plugin crée « rôle » (texte)
+    const obj = ls.find('Chapitre méthode v1');
+    expect(ls.prop(obj.uuid, 'rôle-synced')).toBe('Modélisation');
+    const roleClass = ls.page('rôle');
+    roleClass.isTag = true;
+    ls.userProps[':user.property/rle-X'] = { title: 'rôle', type: 'node', many: false, classes: [roleClass.uuid] };
+    await runSync();
+    expect(ls.registry.has('rôle')).toBe(false);
+    expect(gh.project.items.get(1).values.Domaine).toBe('Modélisation');
+    expect(obj.props[':user.property/rle-X']).toBe((await ls.Editor.getPage('Modélisation')).id);
+  });
+
+  it('propriété nœud de l’utilisateur (rôle) ↔ choix unique du Project', async () => {
+    const ROLE = ':user.property/rle-X';
+    const roleClass = ls.page('rôle');
+    roleClass.isTag = true;
+    ls.userProps[ROLE] = { title: 'rôle', type: 'node', many: false, classes: [roleClass.uuid] };
+    gh.project.fields.push({ id: 'F-dom', name: 'Domaine', dataType: 'SINGLE_SELECT', options: [{ id: 'd-mod', name: 'Modélisation' }, { id: 'd-ter', name: 'Terrain' }] });
+    ls.settings.projectFields = 'rôle:: Domaine';
+    seedCalendar();
+    gh.project.items.set(1, { id: 'item-1', values: { Domaine: 'Modélisation' } });
+    await runSync();
+    const obj = ls.find('Chapitre méthode v1');
+    const mod = await ls.Editor.getPage('Modélisation');
+    expect(obj.props[ROLE]).toBe(mod.id);
+    expect(mod.tags.has(roleClass.uuid)).toBe(true);
+    expect(ls.registry.has('rôle')).toBe(false); // pas de doublon créé par le plugin
+
+    const terrain = ls.page('Terrain');
+    obj.props[ROLE] = terrain.id;
+    await runSync();
+    expect(gh.project.items.get(1).values.Domaine).toBe('Terrain');
+    const writes = gh.writes().length;
+    await runSync();
+    expect(gh.writes().length).toBe(writes);
   });
 
   it('option inconnue : erreur sur le nœud, rien envoyé', async () => {

@@ -65,6 +65,7 @@ export function makeFakeLogseq(settings = {}) {
     },
     isoOf(id) { const d = String(api.journals.get(id)); return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`; },
     setDate(uuid, name, iso) { blocks.get(uuid).props[ident(name)] = api.journalOf(iso); },
+    page,
     find(title) {
       return [...blocks.values()].find((b) => b.title.replace(/\s*#\S+/g, '') === title);
     },
@@ -87,6 +88,24 @@ export function makeFakeLogseq(settings = {}) {
         if (q.includes(':logseq.class/Tag')) {
           // Une page homonyme non-classe, puis les vraies classes.
           return [['00000002-fake', 'projet', ':none'], ...[...pages.values()].filter((p) => p.isTag).map((p) => [p.uuid, p.name, `:user.class/${p.name}-x`])];
+        }
+        if ((m = q.match(/\[\?p :block\/title "([^"]+)"\] \[\?p :logseq\.property\/type \?ty\]/))) {
+          const name = m[1];
+          return [
+            ...[...registry.entries()].filter(([n]) => n === name).map(([, r]) => [r.ident, `:${r.schema?.type || 'default'}`, r.schema?.cardinality === 'many' ? ':db.cardinality/many' : ':db.cardinality/one']),
+            ...Object.entries(api.userProps).filter(([, u]) => u.title === name).map(([id, u]) => [id, `:${u.type || 'default'}`, u.many ? ':db.cardinality/many' : ':db.cardinality/one']),
+          ];
+        }
+        if ((m = q.match(/\[\?p :db\/ident (\S+)\] \[\?p :logseq\.property\/classes \?c\]/))) {
+          return (api.userProps[m[1]]?.classes || []).map((u) => [u]);
+        }
+        if ((m = q.match(/^\[:find \?e \?u :where \[\?e :block\/name "([^"]+)"\] \[\?e :block\/uuid \?u\]\]$/))) {
+          const pg = pages.get(m[1]);
+          return pg ? [[pg.id, pg.uuid]] : [];
+        }
+        if ((m = q.match(/\[\?e :block\/uuid #uuid "([^"]+)"\] \[\?e :block\/tags \?t\] \[\?t :block\/uuid \?c\]/))) {
+          const pg = [...pages.values()].find((x) => x.uuid === m[1]);
+          return [...(pg?.tags || [])].map((u) => [u]);
         }
         if ((m = q.match(/\[\?p :block\/title "([^"]+)"\] \[\?p :logseq\.property\/type _\]/))) {
           const name = m[1];
@@ -132,7 +151,8 @@ export function makeFakeLogseq(settings = {}) {
         if ((m = q.match(/#uuid "([^"]+)"\] \[\?b (\S+) \?v\] \[\?v :block\/title/))) {
           const v = blocks.get(m[1])?.props[m[2]];
           const ids = Array.isArray(v) ? v : v === undefined ? [] : [v];
-          return ids.map((id) => (api.closed[m[2]] || []).find((c) => c.id === id)).filter(Boolean).map((c) => [c.title]);
+          return ids.map((id) => (api.closed[m[2]] || []).find((c) => c.id === id) || [...pages.values()].find((x) => x.id === id && { title: x.name }))
+            .filter(Boolean).map((c) => [c.title ?? c.name]);
         }
         if (q.includes(':logseq.property/status ?s] [?s :db/ident ?i]')) {
           return [...blocks.values()].filter((b) => b.props[':logseq.property/status'] !== undefined)
@@ -189,6 +209,8 @@ export function makeFakeLogseq(settings = {}) {
       addBlockTag: async (uuid, tagUuid) => {
         const p = [...pages.values()].find((x) => x.uuid === tagUuid && x.isTag);
         if (!p) throw new Error(`Not a tag: ${tagUuid}`);
+        const pg = [...pages.values()].find((x) => x.uuid === uuid);
+        if (pg) { (pg.tags ||= new Set()).add(tagUuid); return; }
         blocks.get(uuid).tags.add(p.name.toLowerCase());
       },
       getCurrentBlock: async () => null,
