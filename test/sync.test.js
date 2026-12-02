@@ -325,3 +325,44 @@ describe('niveau', () => {
     expect(ls.prop(obj.uuid, 'sync-status')).toBe('ok');
   });
 });
+
+describe('graphe réel : pr-number stocké comme entité', () => {
+  it('deux passages : aucun doublon', async () => {
+    ls.refNumbers = true;
+    seedCalendar();
+    await runSync();
+    const n = ls.blocks.size;
+    const stats = await runSync();
+    expect(ls.blocks.size).toBe(n);
+    expect(stats).toMatchObject({ imported: 0, ok: 3, error: 0 });
+  });
+
+  it('attribut de contenu inconnu : import suspendu, pas de doublon', async () => {
+    ls.refNumbers = true;
+    seedCalendar();
+    await runSync();
+    const n = ls.blocks.size;
+    ls.valueAttr = ':autre/attribut';
+    await runSync();
+    expect(ls.blocks.size).toBe(n);
+    expect(ls.messages.at(-1).msg).toMatch(/import suspendu/);
+  });
+});
+
+describe('doublons', () => {
+  it('supprime les doublons de la page d’import, garde le nœud de l’utilisateur', async () => {
+    const { removeDuplicates } = await import('../src/dedupe.js');
+    seedCalendar();
+    await runSync();
+    const importPage = await ls.Editor.getPage('GitHub');
+    const mine = ls.addBlock({ title: 'Mon objectif #projet', props: { [ls.ident('pr-number')]: 1 } });
+    const dup = ls.addBlock({ title: 'Chapitre méthode v1 #projet', props: { [ls.ident('pr-number')]: 2 } });
+    for (const b of [dup, ls.find('Chapitre méthode v1')]) b.page = importPage.id;
+    ls.find('Décembre : plan détaillé').page = importPage.id;
+    const res = await removeDuplicates();
+    expect(res).toEqual({ removed: 2, kept: 0 });
+    expect(ls.blocks.has(mine.uuid)).toBe(true);
+    expect(ls.blocks.has(dup.uuid)).toBe(false);
+    expect(ls.find('Décembre : plan détaillé')).toBeDefined();
+  });
+});
