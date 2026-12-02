@@ -28,6 +28,8 @@ export function makeFakeLogseq(settings = {}) {
     refNumbers: false,
     valueAttr: ':logseq.property/value',
     values: new Map(),
+    refTexts: false,
+    texts: new Map(),
     valueOf(v) { return v && typeof v === 'object' ? api.values.get(v.id) : v; },
     closed: {
       ':logseq.property/status': ['backlog', 'todo', 'doing', 'done', 'canceled'].map((x, i) => ({ id: 700 + i, uuid: `st-${x}`, title: x[0].toUpperCase() + x.slice(1), ident: `logseq.property/status.${x}` })),
@@ -44,7 +46,12 @@ export function makeFakeLogseq(settings = {}) {
     },
     // Lecture « humaine » d'une propriété, quel que soit son namespace.
     prop(uuid, name) {
-      for (const [k, v] of Object.entries(blocks.get(uuid).props)) if (k.replace(/^:[^/]+\//, '') === name) return v;
+      for (const [k, v] of Object.entries(blocks.get(uuid).props)) {
+        if (k.replace(/^:[^/]+\//, '') !== name) continue;
+        if (v && typeof v === 'object' && !Array.isArray(v) && api.texts.has(v.id)) return api.texts.get(v.id);
+        if (v && typeof v === 'object' && !Array.isArray(v) && api.values.has(v.id)) return api.values.get(v.id);
+        return v;
+      }
       return undefined;
     },
     find(title) {
@@ -59,11 +66,17 @@ export function makeFakeLogseq(settings = {}) {
           const r = api.queryResult(q);
           if (r !== undefined) return r;
         }
+        let m;
+        if ((m = q.match(/\(ground \[([\d ]+)\]\)/))) {
+          const ids = m[1].split(' ').map(Number);
+          if (q.includes(api.valueAttr)) return ids.filter((i) => api.values.has(i)).map((i) => [i, api.values.get(i)]);
+          if (q.includes('created-from-property')) return ids.filter((i) => api.texts.has(i)).map((i) => [i, api.texts.get(i)]);
+          return [];
+        }
         if (q.includes(':logseq.class/Tag')) {
           // Une page homonyme non-classe, puis les vraies classes.
           return [['00000002-fake', 'projet', ':none'], ...[...pages.values()].filter((p) => p.isTag).map((p) => [p.uuid, p.name, `:user.class/${p.name}-x`])];
         }
-        let m;
         if ((m = q.match(/\[\?p :block\/title "([^"]+)"\] \[\?p :logseq\.property\/type _\]/))) {
           const name = m[1];
           return [
@@ -114,6 +127,10 @@ export function makeFakeLogseq(settings = {}) {
           const id = nextId++;
           api.values.set(id, value);
           value = { id };
+        } else if (api.refTexts && typeof value === 'string') {
+          const id = nextId++;
+          api.texts.set(id, value);
+          value = { id };
         }
         blocks.get(uuid).props[key] = value;
       },
@@ -148,7 +165,7 @@ export function makeFakeGithub(repo) {
     return number;
   };
   const toIssue = (i) => ({
-    number: i.number, id: i.id, title: i.title, body: i.body, state: i.state,
+    number: i.number, id: i.id, node_id: `node-${i.number}`, title: i.title, body: i.body, state: i.state,
     state_reason: i.state === 'closed' ? i.stateReason || 'completed' : null,
     html_url: `https://github.com/${repo}/${i.pr ? 'pull' : 'issues'}/${i.number}`,
     updated_at: '2026-12-01T00:00:00Z',
@@ -161,7 +178,60 @@ export function makeFakeGithub(repo) {
     ok: status < 400, status, headers: { get: () => null }, json: async () => data,
   });
 
+  const project = {
+    id: 'P1',
+    fields: [
+      { id: 'F-niv', name: 'Niveau', dataType: 'SINGLE_SELECT', options: [{ id: 'o-obj', name: 'objectif' }, { id: 'o-mois', name: 'mois' }] },
+      { id: 'F-target', name: 'Target date', dataType: 'DATE' },
+      { id: 'F-title', name: 'Title', dataType: 'TITLE' },
+    ],
+    items: new Map(), // numéro → { id, values: { champ: valeur } }
+  };
+
+  function graphqlCall(body) {
+    const { query, variables: v } = body;
+    calls.push({ method: 'GRAPHQL', path: query.match(/^\s*(query|mutation)[^{]*\{\s*(\w+)/)?.[2], body: v });
+    const fieldById = (id) => project.fields.find((f) => f.id === id);
+    const itemById = (id) => [...project.items.values()].find((i) => i.id === id);
+    if (query.includes('repositoryOwner')) {
+      if (api.projectDenied) return json({ errors: [{ message: 'Resource not accessible by personal access token' }] });
+      return json({ data: { repositoryOwner: { projectV2: {
+        id: project.id,
+        fields: { nodes: project.fields.map((f) => ({ id: f.id, name: f.name, dataType: f.dataType, ...(f.options ? { options: f.options } : {}) })) },
+        items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [...project.items.entries()].map(([n, it]) => ({
+          id: it.id,
+          content: { number: n, repository: { nameWithOwner: repo } },
+          fieldValues: { nodes: Object.entries(it.values).map(([name, val]) => {
+            const f = project.fields.find((x) => x.name === name);
+            const k = f.dataType === 'DATE' ? 'date' : f.dataType === 'SINGLE_SELECT' ? 'name' : 'text';
+            return { [k]: val, field: { name } };
+          }) },
+        })) },
+      } } } });
+    }
+    if (query.includes('addProjectV2ItemById')) {
+      const issue = [...issues.values()].find((i) => `node-${i.number}` === v.c);
+      const id = `item-${issue.number}`;
+      project.items.set(issue.number, { id, values: {} });
+      return json({ data: { addProjectV2ItemById: { item: { id } } } });
+    }
+    if (query.includes('updateProjectV2ItemFieldValue')) {
+      const f = fieldById(v.f);
+      const val = v.v.singleSelectOptionId ? f.options.find((o) => o.id === v.v.singleSelectOptionId).name : v.v.date ?? v.v.text ?? String(v.v.number);
+      itemById(v.i).values[f.name] = val;
+      return json({ data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: v.i } } } });
+    }
+    if (query.includes('clearProjectV2ItemFieldValue')) {
+      delete itemById(v.i).values[fieldById(v.f).name];
+      return json({ data: {} });
+    }
+    return json({ errors: [{ message: 'requête non simulée' }] });
+  }
+
+  const api = { projectDenied: false };
+
   async function fetch(url, init = {}) {
+    if (url.endsWith('/graphql')) return graphqlCall(JSON.parse(init.body));
     const method = init.method || 'GET';
     const path = url.replace('https://api.github.com', '').replace(`/repos/${repo}`, '');
     const body = init.body ? JSON.parse(init.body) : null;
@@ -210,5 +280,5 @@ export function makeFakeGithub(repo) {
     return json({ message: `route non simulée ${method} ${path}` }, 500);
   }
 
-  return { issues, calls, add, fetch, writes: () => calls.filter((c) => c.method !== 'GET') };
+  return Object.assign(api, { issues, calls, add, fetch, project, writes: () => calls.filter((c) => c.method !== 'GET' && c.path !== 'repositoryOwner') });
 }

@@ -24,8 +24,6 @@ export const P = {
   parent: 'projet-parent',
   parentSynced: 'projet-parent-synced',
   statusSynced: 'statut-synced',
-  level: 'niveau',
-  levelSynced: 'niveau-synced',
   status: 'sync-status',
   error: 'sync-error',
   lastSyncedAt: 'last-synced-at',
@@ -48,8 +46,6 @@ const SCHEMA = {
   [P.parent]: { type: 'node', cardinality: 'one', hide: false, public: true },
   [P.parentSynced]: hidden('default'),
   [P.statusSynced]: hidden('default'),
-  [P.level]: { type: 'default', cardinality: 'one', hide: false, public: true },
-  [P.levelSynced]: hidden('default'),
   [P.status]: hidden('default'),
   [P.error]: hidden('default'),
   [P.lastSyncedAt]: hidden('default'),
@@ -57,8 +53,11 @@ const SCHEMA = {
 
 // Ne recrée jamais une propriété existante : upsertProperty réécrirait `hide`,
 // que l'utilisateur a pu changer à la main.
-export async function ensureSchema() {
-  for (const [name, schema] of Object.entries(SCHEMA)) {
+// `extra` : propriétés des champs du Project (texte visible) et leurs baselines (cachées).
+export async function ensureSchema(extra = []) {
+  const all = { ...SCHEMA };
+  for (const name of extra) all[name] = name.endsWith('-synced') ? hidden('default') : { type: 'default', cardinality: 'one', hide: false, public: true };
+  for (const [name, schema] of Object.entries(all)) {
     const exists = await logseq.Editor.getProperty(name).catch(() => null);
     if (exists) continue;
     try {
@@ -170,9 +169,28 @@ export async function readNumber(raw) {
   return numberFromObject(block) ?? normalizeNumber(block?.title);
 }
 
+// Une valeur texte ou nombre peut revenir comme entité ({id}) : on la remplace par son
+// contenu (:logseq.property/value) ou, pour un bloc valeur, son titre. Les références à
+// des nœuds (projet-parent) ne sont pas des blocs valeur et restent telles quelles.
+async function resolveValueEntities(props) {
+  const idOf = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v.id ?? v['db/id'] ?? null : null);
+  const ids = [...new Set(Object.values(props).flatMap((v) => (Array.isArray(v) ? v : [v])).map(idOf).filter((x) => Number.isInteger(x)))];
+  if (!ids.length) return props;
+  const ground = `[(ground [${ids.join(' ')}]) [?e ...]]`;
+  const resolved = new Map();
+  for (const [e, c] of await q(`[:find ?e ?c :where ${ground} [?e :logseq.property/value ?c]]`)) resolved.set(Number(e?.id ?? e), c);
+  for (const [e, t] of await q(`[:find ?e ?t :where ${ground} [?e :logseq.property/created-from-property _] [?e :block/title ?t]]`)) {
+    if (!resolved.has(Number(e?.id ?? e))) resolved.set(Number(e?.id ?? e), t);
+  }
+  const map = (v) => (resolved.has(idOf(v)) ? resolved.get(idOf(v)) : v);
+  const out = {};
+  for (const [k, v] of Object.entries(props)) out[k] = Array.isArray(v) ? v.map(map) : map(v);
+  return out;
+}
+
 export async function readNode(blockOrUuid) {
   const block = typeof blockOrUuid === 'string' ? await logseq.Editor.getBlock(blockOrUuid) : blockOrUuid;
-  const props = (await logseq.Editor.getBlockProperties(block.uuid)) ?? {};
+  const props = await resolveValueEntities((await logseq.Editor.getBlockProperties(block.uuid)) ?? {});
   const content = blockContent(block);
   return {
     uuid: block.uuid,

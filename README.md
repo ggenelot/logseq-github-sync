@@ -12,14 +12,14 @@ Plugin Logseq (graphe DB) : synchronise les projets `#projet` avec les issues et
 | `pr-body` | corps |
 | `projet-parent` (nœud) | sous-issue ; pour une PR, premier « Closes #n » |
 | statut natif (Done, Canceled, autre) | fermée (terminée), fermée (non prévue), ouverte ; PR mergée = Done |
-| `niveau` | label `niveau:…` (filtrable dans les issues et les vues Projects) |
+| `niveau`, `priorité`, `début`, `échéance` (configurable) | champs du GitHub Project (Niveau, Priorité, Start date, Target date) |
 
 ## Commandes
 
 - **GitHub : synchroniser** (palette)
   1. importe dans la page d'import les issues et PR qui n'ont pas de nœud (ouvertes seulement, sauf réglage) ;
   2. GitHub → Logseq : `pr-type`, `pr-state`, `pr-url`, `pr-updated-at`, `pr-labels`, `pr-branch`, `pr-milestone` ;
-  3. titre, corps, parent, statut et niveau dans les deux sens, par fusion 3 voies.
+  3. titre, corps, parent, statut et champs du Project dans les deux sens, par fusion 3 voies.
 - **GitHub : supprimer les doublons importés** (palette) : pour un même `pr-number`, garde le nœud hors de la page d'import (sinon le plus ancien) et supprime les autres blocs de la page d'import sans enfants.
 - **GitHub : créer une issue / une PR pour ce projet** (commande `/` ou clic droit sur la puce) : crée l'issue, ou la branche puis la PR (avec « Closes #n » si le projet a un parent), puis synchronise.
 
@@ -34,13 +34,14 @@ Plugin Logseq (graphe DB) : synchronise les projets `#projet` avec les issues et
 - Statut d'une PR : lu seulement (pas de merge ni de fermeture depuis Logseq).
 - Statut d'un nœud jamais synchronisé : Done/Canceled face à une issue ouverte = conflit.
 - Même numéro sur deux nœuds : les deux en erreur.
-- Sur GitHub, seuls les labels `niveau:…` sont modifiés ; jamais de merge.
+- Jamais de merge ni de modification de labels sur GitHub.
+- Champs du Project : choix unique = nom d'une option existante, date = AAAA-MM-JJ ; un élément absent du Project y est ajouté quand Logseq a une valeur. Project inaccessible : avertissement, le reste est synchronisé.
 - `pr-number`, statut et valeurs fixes sont lus et vérifiés dans la base (requêtes Datalog), pas seulement via l'API des propriétés.
 - Les propriétés créées par logseq-myst (`pr-number`, `pr-state`, …) sont réutilisées telles quelles.
 
 ## Réglages
 
-Dépôt (`owner/nom`), token fin (Issues, Pull requests et Contents en lecture et écriture), page d'import, import des fermées, propriétés par défaut ajoutées si absentes (`scope:: thèse`, une par ligne), branche de base, requête d'exclusion (requête simple, bloc `#+BEGIN_QUERY` ou Datalog renvoyant des uuid).
+Dépôt (`owner/nom`), token fin (Issues, Pull requests et Contents en lecture et écriture), page d'import, import des fermées, propriétés par défaut ajoutées si absentes (`scope:: thèse`, une par ligne), numéro du Project et correspondance des champs (`niveau:: Niveau`, une par ligne ; token classique avec le scope `project`), branche de base, requête d'exclusion (requête simple, bloc `#+BEGIN_QUERY` ou Datalog renvoyant des uuid).
 
 ## Développement
 
