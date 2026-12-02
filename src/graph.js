@@ -181,3 +181,28 @@ export async function createNode(pageName, title, tags) {
   for (const tag of tags) await addTag(block.uuid, tag);
   return block;
 }
+
+const edn = (str) => JSON.stringify(String(str));
+
+// Propriété de l'utilisateur (par son nom affiché), par ex. « scope:: thèse ».
+// Valeurs fixes (closed values) : on écrit l'entité de la valeur, jamais du texte libre.
+export async function setUserProperty(uuid, name, value) {
+  const rows = await logseq.DB.datascriptQuery(
+    `[:find ?ident ?card :where [?p :block/title ${edn(name)}] [?p :logseq.property/type _] [?p :db/ident ?ident] [?p :db/cardinality ?card]]`,
+  );
+  if (!rows?.length) throw new Error('propriété introuvable');
+  const [ident, card] = rows[0];
+  const identStr = String(ident).replace(/^:?/, ':');
+  const many = String(card).includes('many');
+
+  const closed = await logseq.DB.datascriptQuery(
+    `[:find ?v ?t :where [?p :db/ident ${identStr}] [?v :block/closed-value-property ?p] [?v :block/title ?t]]`,
+  );
+  let v = value;
+  if (closed?.length) {
+    const hit = closed.find(([, t]) => String(t) === value);
+    if (!hit) throw new Error(`valeur absente de ${closed.map(([, t]) => t).join(', ')}`);
+    v = hit[0]?.id ?? hit[0];
+  }
+  await logseq.Editor.upsertBlockProperty(uuid, identStr, many ? [v] : v);
+}

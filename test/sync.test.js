@@ -177,3 +177,28 @@ describe('création depuis Logseq', () => {
     expect(gh.writes()).toEqual([]);
   });
 });
+
+describe("propriétés ajoutées à l'import", () => {
+  it('écrit la valeur fixe « thèse » sur les projets importés', async () => {
+    seedCalendar();
+    ls.settings.importProperties = 'scope:: thèse';
+    ls.queryResult = (q) => {
+      if (q.includes(':block/closed-value-property')) return [[901, 'perso'], [902, 'thèse']];
+      if (q.includes('"scope"')) return [[':user.property/scope-Chu9tXgO', ':db.cardinality/many']];
+      return [];
+    };
+    await runSync();
+    const obj = ls.find('Chapitre méthode v1');
+    expect(obj.props[':user.property/scope-Chu9tXgO']).toEqual([902]);
+  });
+
+  it('signale une valeur inconnue sans bloquer la sync', async () => {
+    seedCalendar();
+    ls.settings.importProperties = 'scope:: these';
+    ls.queryResult = (q) => (q.includes(':block/closed-value-property') ? [[902, 'thèse']] : [[':user.property/scope-x', ':db.cardinality/one']]);
+    const stats = await runSync();
+    expect(stats.error).toBe(0);
+    expect(ls.messages.at(-1)).toMatchObject({ level: 'warning' });
+    expect(ls.messages.at(-1).msg).toMatch(/scope:: these non appliqué/);
+  });
+});
