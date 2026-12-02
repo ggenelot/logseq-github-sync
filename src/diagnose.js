@@ -6,6 +6,7 @@ import {
 import { fetchProject } from './project.js';
 import { runExclusionQuery } from './query.js';
 import { getSettings } from './settings.js';
+import { loadReport } from './report.js';
 
 const PAGE = 'GitHub diagnostic';
 
@@ -45,6 +46,7 @@ export async function collectDiagnostic() {
     const info = await logseq.App.getInfo();
     return { version: info?.version, graphe_db: await logseq.App.checkCurrentIsDbGraph() };
   });
+  out.derniere_synchro = loadReport() || 'aucune depuis l’installation de cette version';
   out.reglages = {
     depot: raw.githubRepo, token_renseigne: Boolean(raw.githubToken), page_import: raw.importPage,
     proprietes_par_defaut: raw.importProperties, numero_project: raw.projectNumber,

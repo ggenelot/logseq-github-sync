@@ -390,12 +390,14 @@ describe('champs du GitHub Project', () => {
   });
 
   it('option inconnue : erreur sur le nœud, rien envoyé', async () => {
+    const { loadReport } = await import('../src/report.js');
     seedCalendar();
     await runSync();
     const obj = ls.find('Chapitre méthode v1');
     obj.props[ls.ident('niveau')] = 'semaine';
     await runSync();
     expect(ls.prop(obj.uuid, 'sync-error')).toMatch(/« semaine » n'est pas une option/);
+    expect(loadReport().erreurs).toEqual([{ numero: 1, titre: 'Chapitre méthode v1', erreur: expect.stringMatching(/semaine/) }]);
   });
 
   it('Project inaccessible : avertissement, le reste est synchronisé', async () => {
@@ -522,6 +524,7 @@ describe('diagnostic', () => {
     expect(report.tag_projet.getTagObjects_par_uuid.total).toBeGreaterThan(0);
     expect(report.noeuds.avec_numero).toBe(3);
     expect(report.pr_number_en_base.blocs).toBe(3);
+    expect(report.derniere_synchro.message).toMatch(/3 synchronisés/);
     expect(JSON.stringify(report)).not.toContain('ghp_SECRET123');
   });
 });
