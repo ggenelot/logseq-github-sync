@@ -7,7 +7,7 @@
 import { GithubApiError, addLabels, addSubIssue, removeLabel, fetchAll, removeSubIssue, updateIssue } from './github.js';
 import { GITHUB_STATE, LEVEL_PREFIX, LOGSEQ_STATUS, levelFromLabels, githubStatus, logseqStatus, normalizeItems, resolve3 } from './plan.js';
 import {
-  P, STATUS_IDENT, TAG_PR, TAG_PROJECT, closedValues, createNode, findTagUuid, queryNumbers, readNode, readStatuses, setClosedValue, ensureSchema, getProjectNodes, readProp, readRefId,
+  P, STATUS_IDENT, TAG_PR, TAG_PROJECT, closedValues, createNode, findTagUuid, queryNumbers, readNode, readStatuses, setClosedValue, hasUserProperty, ensureSchema, getProjectNodes, readProp, readRefId,
   readString, setParentRef, setProp, setTitle, setUserProperty,
 } from './graph.js';
 import { runExclusionQuery } from './query.js';
@@ -42,12 +42,12 @@ export async function runSync({ quiet = false } = {}) {
   // pr-number lus aussi dans la base : un nœud que getTagObjects ne renvoie pas encore
   // (ou dont getBlockProperties renvoie la référence) ne doit pas être réimporté.
   const graph = await queryNumbers();
-  let nodes = withNumbers(await getProjectNodes(), graph.numbers);
+  let nodes = withNumbers(await getProjectNodes([...graph.present]), graph.numbers);
   const warnings = new Set();
   const created = await importMissing(nodes, items, s, warnings, graph);
   const imported = created.length;
   if (imported > 0) {
-    const fresh = await getProjectNodes();
+    const fresh = await getProjectNodes([...(await queryNumbers()).present]);
     const seen = new Set(fresh.map((n) => n.uuid));
     for (const uuid of created) if (!seen.has(uuid)) fresh.push(await readNode(uuid));
     nodes = withNumbers(fresh, (await queryNumbers()).numbers);
@@ -60,6 +60,7 @@ export async function runSync({ quiet = false } = {}) {
 
   const ctx = {
     s, items, byNumber: new Map(), byId: new Map(),
+    warnings,
     statuses: await readStatuses(),
     statusValues: await closedValues(STATUS_IDENT),
   };
@@ -160,6 +161,15 @@ async function syncNode(node, item, ctx) {
   const problems = [];
   let changed = false;
   const mark = (wrote) => { changed = changed || wrote; };
+
+  // Propriétés par défaut (réglage), seulement si absentes.
+  for (const { name, value } of s.importProperties) {
+    try {
+      if (!(await hasUserProperty(node.uuid, name))) mark(await setUserProperty(node.uuid, name, value) !== false);
+    } catch (err) {
+      ctx.warnings.add(`${name}:: ${value} non appliqué (${err.message})`);
+    }
+  }
 
   mark(await setProp(node, P.type, item.kind));
   mark(await setProp(node, P.state, item.state));

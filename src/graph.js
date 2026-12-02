@@ -116,14 +116,32 @@ async function tagObjects(tag) {
 }
 
 // Tous les nœuds #projet et #PR (on ne suppose pas que #projet remonte son sous-tag).
-export async function getProjectNodes() {
-  const blocks = [...(await tagObjects(TAG_PROJECT)), ...(await tagObjects(TAG_PR))];
-  const seen = new Set();
+// Blocs taggés par la classe (Datalog sur l'uuid de la classe : getTagObjects(nom)
+// peut ne rien renvoyer sur un graphe où le nom est ambigu).
+async function classMembers(tag) {
+  let classUuid;
+  try {
+    classUuid = await findTagUuid(tag);
+  } catch {
+    return [];
+  }
+  const rows = await q(`[:find ?u :where [?c :block/uuid #uuid ${edn(classUuid)}] [?b :block/tags ?c] [?b :block/uuid ?u]]`);
+  return rows.map(([u]) => String(u));
+}
+
+// Nœuds #projet et #PR, plus `extraUuids` (blocs qui portent un pr-number).
+export async function getProjectNodes(extraUuids = []) {
+  const uuids = [
+    ...(await classMembers(TAG_PROJECT)),
+    ...(await classMembers(TAG_PR)),
+    ...(await tagObjects(TAG_PROJECT)).map((b) => b?.uuid),
+    ...(await tagObjects(TAG_PR)).map((b) => b?.uuid),
+    ...extraUuids,
+  ];
   const nodes = [];
-  for (const block of blocks) {
-    if (!block?.uuid || seen.has(block.uuid)) continue;
-    seen.add(block.uuid);
-    nodes.push(await readNode(block));
+  for (const uuid of new Set(uuids.filter(Boolean).map(String))) {
+    const block = await logseq.Editor.getBlock(uuid).catch(() => null);
+    if (block) nodes.push(await readNode(block));
   }
   return nodes;
 }
@@ -298,11 +316,20 @@ export async function setClosedValue(uuid, ident, value, many = false) {
   throw new Error(`impossible d'écrire ${value.title}`);
 }
 
-// Propriété de l'utilisateur par son nom affiché, par ex. « scope:: thèse ».
-export async function setUserProperty(uuid, name, value) {
+async function userPropertyIdent(name) {
   const props = await propertyIdents(name);
   if (!props.length) throw new Error('propriété introuvable');
-  const { ident, many } = props.find((p) => p.ident.startsWith(':user.')) || props[0];
+  return props.find((p) => p.ident.startsWith(':user.')) || props[0];
+}
+
+export async function hasUserProperty(uuid, name) {
+  const { ident } = await userPropertyIdent(name);
+  return (await q(`[:find ?v :where [?b :block/uuid #uuid ${edn(uuid)}] [?b ${ident} ?v]]`)).length > 0;
+}
+
+// Propriété de l'utilisateur par son nom affiché, par ex. « scope:: thèse ».
+export async function setUserProperty(uuid, name, value) {
+  const { ident, many } = await userPropertyIdent(name);
   const closed = await closedValues(ident);
   if (!closed.length) {
     await logseq.Editor.upsertBlockProperty(uuid, ident, value);

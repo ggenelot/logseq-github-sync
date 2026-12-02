@@ -40,7 +40,7 @@ Plugin Logseq (graphe DB) : synchronise les projets `#projet` avec les issues et
 
 ## Réglages
 
-Dépôt (`owner/nom`), token fin (Issues, Pull requests et Contents en lecture et écriture), page d'import, import des fermées, propriétés ajoutées à l'import (`scope:: thèse`, une par ligne), branche de base, requête d'exclusion (requête simple, bloc `#+BEGIN_QUERY` ou Datalog renvoyant des uuid).
+Dépôt (`owner/nom`), token fin (Issues, Pull requests et Contents en lecture et écriture), page d'import, import des fermées, propriétés par défaut ajoutées si absentes (`scope:: thèse`, une par ligne), branche de base, requête d'exclusion (requête simple, bloc `#+BEGIN_QUERY` ou Datalog renvoyant des uuid).
 
 ## Développement
 

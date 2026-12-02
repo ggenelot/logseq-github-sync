@@ -366,3 +366,32 @@ describe('doublons', () => {
     expect(ls.find('Décembre : plan détaillé')).toBeDefined();
   });
 });
+
+describe('graphe réel : getTagObjects vide', () => {
+  it('trouve les projets par la classe et ajoute scope aux projets existants', async () => {
+    const SCOPE = ':user.property/scope-Chu9tXgO';
+    ls.userProps[SCOPE] = { title: 'scope', many: true };
+    ls.closed[SCOPE] = [{ id: 901, uuid: 'v-perso', title: 'perso' }, { id: 902, uuid: 'v-these', title: 'thèse' }];
+    ls.refNumbers = true;
+    seedCalendar();
+    await runSync();
+    ls.Editor.getTagObjects = async () => [];
+    ls.settings.importProperties = 'scope:: thèse';
+    const perso = ls.find('Chapitre méthode v1');
+    perso.props[SCOPE] = [901];
+    const stats = await runSync();
+    expect(stats).toMatchObject({ ok: 3, imported: 0, error: 0 });
+    expect(ls.find('Décembre : plan détaillé').props[SCOPE]).toEqual([902]);
+    expect(perso.props[SCOPE]).toEqual([901]); // déjà présente : pas touchée
+  });
+
+  it('sans classe ni getTagObjects : les blocs à pr-number restent synchronisés', async () => {
+    ls.refNumbers = true;
+    seedCalendar();
+    await runSync();
+    ls.Editor.getTagObjects = async () => [];
+    ls.noClassQuery = true;
+    const stats = await runSync();
+    expect(stats).toMatchObject({ ok: 3, imported: 0 });
+  });
+});

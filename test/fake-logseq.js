@@ -82,6 +82,15 @@ export function makeFakeLogseq(settings = {}) {
         if ((m = q.match(/\[\?p :db\/ident (\S+)\] \[\?v :block\/closed-value-property/))) {
           return (api.closed[m[1]] || []).map((c) => [c.id, c.uuid, c.title, c.ident ? `:${c.ident}` : ':none']);
         }
+        if ((m = q.match(/\[\?c :block\/uuid #uuid "([^"]+)"\] \[\?b :block\/tags \?c\]/))) {
+          if (api.noClassQuery) return [];
+          const p = [...pages.values()].find((x) => x.uuid === m[1]);
+          return [...blocks.values()].filter((b) => p && b.tags.has(p.name.toLowerCase())).map((b) => [b.uuid]);
+        }
+        if ((m = q.match(/#uuid "([^"]+)"\] \[\?b (\S+) \?v\]\]$/))) {
+          const v = blocks.get(m[1])?.props[m[2]];
+          return v === undefined ? [] : [[v]];
+        }
         if ((m = q.match(/#uuid "([^"]+)"\] \[\?b (\S+) \?v\] \[\?v :block\/title/))) {
           const v = blocks.get(m[1])?.props[m[2]];
           const ids = Array.isArray(v) ? v : v === undefined ? [] : [v];
