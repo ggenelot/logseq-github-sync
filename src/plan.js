@@ -33,6 +33,7 @@ export function normalizeItems(issues, pulls, repo) {
       title: raw.title || '',
       body: raw.body || '',
       state: merged ? 'merged' : raw.state,
+      stateReason: raw.state_reason || '',
       url: raw.html_url,
       updatedAt: raw.updated_at,
       labels: (raw.labels || []).map((l) => (typeof l === 'string' ? l : l.name)),
@@ -84,4 +85,32 @@ export function normalizeNumber(raw) {
   const value = Array.isArray(raw) ? raw[0] : raw;
   const n = typeof value === 'number' ? value : Number(value);
   return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+// Statut commun : 'open' | 'completed' | 'not_planned'.
+export function githubStatus(item) {
+  if (item.state === 'open') return 'open';
+  if (item.kind === 'pr') return item.state === 'merged' ? 'completed' : 'not_planned';
+  return item.stateReason === 'not_planned' ? 'not_planned' : 'completed';
+}
+
+export function logseqStatus(status) {
+  if (status === 'done') return 'completed';
+  if (status === 'canceled' || status === 'cancelled') return 'not_planned';
+  return 'open';
+}
+
+export const LOGSEQ_STATUS = { completed: 'done', not_planned: 'canceled', open: 'todo' };
+
+export const GITHUB_STATE = {
+  completed: { state: 'closed', state_reason: 'completed' },
+  not_planned: { state: 'closed', state_reason: 'not_planned' },
+  open: { state: 'open' },
+};
+
+export const LEVEL_PREFIX = 'niveau:';
+
+export function levelFromLabels(labels) {
+  const l = (labels || []).find((x) => x.startsWith(LEVEL_PREFIX));
+  return l ? l.slice(LEVEL_PREFIX.length) : '';
 }

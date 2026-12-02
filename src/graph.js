@@ -23,6 +23,9 @@ export const P = {
   titleSynced: 'titre-synced',
   parent: 'projet-parent',
   parentSynced: 'projet-parent-synced',
+  statusSynced: 'statut-synced',
+  level: 'niveau',
+  levelSynced: 'niveau-synced',
   status: 'sync-status',
   error: 'sync-error',
   lastSyncedAt: 'last-synced-at',
@@ -44,6 +47,9 @@ const SCHEMA = {
   [P.titleSynced]: hidden('default'),
   [P.parent]: { type: 'node', cardinality: 'one', hide: false, public: true },
   [P.parentSynced]: hidden('default'),
+  [P.statusSynced]: hidden('default'),
+  [P.level]: { type: 'default', cardinality: 'one', hide: false, public: true },
+  [P.levelSynced]: hidden('default'),
   [P.status]: hidden('default'),
   [P.error]: hidden('default'),
   [P.lastSyncedAt]: hidden('default'),
@@ -200,26 +206,86 @@ export async function createNode(pageName, title, tagUuids) {
 }
 
 const edn = (str) => JSON.stringify(String(str));
+const kw = (ident) => `:${String(ident).replace(/^:/, '')}`;
+const bare = (ident) => String(ident).replace(/^:/, '');
 
-// Propriété de l'utilisateur (par son nom affiché), par ex. « scope:: thèse ».
-// Valeurs fixes (closed values) : on écrit l'entité de la valeur, jamais du texte libre.
-export async function setUserProperty(uuid, name, value) {
-  const rows = await logseq.DB.datascriptQuery(
-    `[:find ?ident ?card :where [?p :block/title ${edn(name)}] [?p :logseq.property/type _] [?p :db/ident ?ident] [?p :db/cardinality ?card]]`,
-  );
-  if (!rows?.length) throw new Error('propriété introuvable');
-  const [ident, card] = rows[0];
-  const identStr = String(ident).replace(/^:?/, ':');
-  const many = String(card).includes('many');
-
-  const closed = await logseq.DB.datascriptQuery(
-    `[:find ?v ?t :where [?p :db/ident ${identStr}] [?v :block/closed-value-property ?p] [?v :block/title ?t]]`,
-  );
-  let v = value;
-  if (closed?.length) {
-    const hit = closed.find(([, t]) => String(t) === value);
-    if (!hit) throw new Error(`valeur absente de ${closed.map(([, t]) => t).join(', ')}`);
-    v = hit[0]?.id ?? hit[0];
+async function q(query) {
+  try {
+    return (await logseq.DB.datascriptQuery(query)) || [];
+  } catch (err) {
+    console.warn('[github-sync] requête refusée', query, err);
+    return [];
   }
-  await logseq.Editor.upsertBlockProperty(uuid, identStr, many ? [v] : v);
+}
+
+// Idents de toutes les propriétés portant ce nom (une par plugin qui l'a créée).
+export async function propertyIdents(name) {
+  const rows = await q(`[:find ?i ?card :where [?p :block/title ${edn(name)}] [?p :logseq.property/type _] [?p :db/ident ?i] [?p :db/cardinality ?card]]`);
+  return rows.map(([i, card]) => ({ ident: kw(i), many: String(card).includes('many') }));
+}
+
+// pr-number de tous les blocs du graphe, taggés ou non, lu dans la base : la valeur
+// d'une propriété nombre est une entité (:property.value/content).
+export async function queryNumbers() {
+  const out = new Map();
+  for (const { ident } of await propertyIdents(P.number)) {
+    for (const [u, c] of await q(`[:find ?u ?c :where [?b ${ident} ?v] [?b :block/uuid ?u] [?v :property.value/content ?c]]`)) {
+      const n = normalizeNumber(c);
+      if (n !== null) out.set(String(u), n);
+    }
+  }
+  return out;
+}
+
+// Valeurs fixes d'une propriété : [{ id, uuid, title, ident }].
+export async function closedValues(ident) {
+  const rows = await q(`[:find ?v ?u ?t ?i :where [?p :db/ident ${kw(ident)}] [?v :block/closed-value-property ?p] [?v :block/uuid ?u] [?v :block/title ?t] [(get-else $ ?v :db/ident :none) ?i]]`);
+  return rows.map(([id, u, t, i]) => ({ id: id?.id ?? id, uuid: String(u), title: String(t), ident: bare(i) }));
+}
+
+// Titres des valeurs (ref) d'une propriété sur un bloc.
+async function readRefTitles(uuid, ident) {
+  const rows = await q(`[:find ?t :where [?b :block/uuid #uuid ${edn(uuid)}] [?b ${kw(ident)} ?v] [?v :block/title ?t]]`);
+  return rows.map(([t]) => String(t));
+}
+
+// Écrit une valeur fixe. La forme attendue par l'API n'étant pas documentée, on essaie
+// id, uuid puis titre, et on garde la première que la base relit correctement.
+export async function setClosedValue(uuid, ident, value, many = false) {
+  const current = await readRefTitles(uuid, ident);
+  if (current.length === 1 && current[0] === value.title) return false;
+  for (const form of [value.id, value.uuid, value.title]) {
+    if (form == null) continue;
+    try {
+      await logseq.Editor.upsertBlockProperty(uuid, kw(ident), many ? [form] : form);
+    } catch (err) {
+      console.warn('[github-sync] forme refusée', ident, form, err);
+      continue;
+    }
+    if ((await readRefTitles(uuid, ident)).includes(value.title)) return true;
+  }
+  throw new Error(`impossible d'écrire ${value.title}`);
+}
+
+// Propriété de l'utilisateur par son nom affiché, par ex. « scope:: thèse ».
+export async function setUserProperty(uuid, name, value) {
+  const props = await propertyIdents(name);
+  if (!props.length) throw new Error('propriété introuvable');
+  const { ident, many } = props.find((p) => p.ident.startsWith(':user.')) || props[0];
+  const closed = await closedValues(ident);
+  if (!closed.length) {
+    await logseq.Editor.upsertBlockProperty(uuid, ident, value);
+    return;
+  }
+  const hit = closed.find((c) => c.title === value);
+  if (!hit) throw new Error(`valeur absente de ${closed.map((c) => c.title).join(', ')}`);
+  await setClosedValue(uuid, ident, hit, many);
+}
+
+export const STATUS_IDENT = ':logseq.property/status';
+
+// Statut natif de chaque bloc : Map uuid → 'todo' | 'doing' | 'done' | 'canceled' | ...
+export async function readStatuses() {
+  const rows = await q(`[:find ?u ?i :where [?b ${STATUS_IDENT} ?s] [?s :db/ident ?i] [?b :block/uuid ?u]]`);
+  return new Map(rows.map(([u, i]) => [String(u), bare(i).replace('logseq.property/status.', '')]));
 }

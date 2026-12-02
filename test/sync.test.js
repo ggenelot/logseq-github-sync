@@ -179,27 +179,119 @@ describe('création depuis Logseq', () => {
 });
 
 describe("propriétés ajoutées à l'import", () => {
+  const SCOPE = ':user.property/scope-Chu9tXgO';
+  beforeEach(() => {
+    ls.userProps[SCOPE] = { title: 'scope', many: true };
+    ls.closed[SCOPE] = [{ id: 901, uuid: 'v-perso', title: 'perso' }, { id: 902, uuid: 'v-these', title: 'thèse' }];
+  });
+
   it('écrit la valeur fixe « thèse » sur les projets importés', async () => {
     seedCalendar();
     ls.settings.importProperties = 'scope:: thèse';
-    ls.queryResult = (q) => {
-      if (q.includes(':block/closed-value-property')) return [[901, 'perso'], [902, 'thèse']];
-      if (q.includes('"scope"')) return [[':user.property/scope-Chu9tXgO', ':db.cardinality/many']];
-      return [];
+    await runSync();
+    expect(ls.find('Chapitre méthode v1').props[SCOPE]).toEqual([902]);
+  });
+
+  it("essaie une autre forme si l'API ignore la première", async () => {
+    seedCalendar();
+    ls.settings.importProperties = 'scope:: thèse';
+    const up = ls.Editor.upsertBlockProperty;
+    ls.Editor.upsertBlockProperty = async (uuid, key, value) => {
+      if (key === SCOPE) {
+        const v = Array.isArray(value) ? value[0] : value;
+        if (v === 'v-these') return up(uuid, key, [902]); // seule la forme uuid « prend »
+        return undefined;
+      }
+      return up(uuid, key, value);
     };
     await runSync();
-    const obj = ls.find('Chapitre méthode v1');
-    expect(obj.props[':user.property/scope-Chu9tXgO']).toEqual([902]);
+    expect(ls.find('Chapitre méthode v1').props[SCOPE]).toEqual([902]);
   });
 
   it('signale une valeur inconnue sans bloquer la sync', async () => {
     seedCalendar();
     ls.settings.importProperties = 'scope:: these';
-    ls.queryResult = (q) => (q.includes(':block/closed-value-property') ? [[902, 'thèse']] : [[':user.property/scope-x', ':db.cardinality/one']]);
     const stats = await runSync();
     expect(stats.error).toBe(0);
     expect(ls.messages.at(-1)).toMatchObject({ level: 'warning' });
     expect(ls.messages.at(-1).msg).toMatch(/scope:: these non appliqué/);
+  });
+});
+
+describe('statut', () => {
+  const setStatus = (uuid, x) => { ls.blocks.get(uuid).props[':logseq.property/status'] = 700 + ['backlog', 'todo', 'doing', 'done', 'canceled'].indexOf(x); };
+
+  it('GitHub → Logseq : issue fermée = Done, PR mergée = Done, abandon = Canceled', async () => {
+    seedCalendar();
+    gh.add({ title: 'Abandonnée', state: 'closed' });
+    ls.settings.importClosed = true;
+    gh.issues.get(5).stateReason = 'not_planned';
+    gh.issues.get(3).state = 'closed';
+    gh.issues.get(3).merged = true;
+    await runSync();
+    expect(ls.status(ls.find('Plan du chapitre méthode').uuid)).toBe('done');
+    expect(ls.status(ls.find('Vieille issue').uuid)).toBe('done');
+    expect(ls.status(ls.find('Abandonnée').uuid)).toBe('canceled');
+    expect(ls.status(ls.find('Chapitre méthode v1').uuid)).toBeUndefined();
+    expect(gh.writes()).toEqual([]);
+  });
+
+  it('Logseq → GitHub : Done ferme l’issue, Todo la rouvre', async () => {
+    seedCalendar();
+    await runSync();
+    const mois = ls.find('Décembre : plan détaillé');
+    setStatus(mois.uuid, 'done');
+    await runSync();
+    expect(gh.issues.get(2)).toMatchObject({ state: 'closed', state_reason: 'completed' });
+    setStatus(mois.uuid, 'doing');
+    await runSync();
+    expect(gh.issues.get(2).state).toBe('open');
+    expect(ls.prop(mois.uuid, 'sync-status')).toBe('ok');
+  });
+
+  it('une PR ne se ferme pas depuis Logseq', async () => {
+    seedCalendar();
+    await runSync();
+    const pr = ls.find('Plan du chapitre méthode');
+    setStatus(pr.uuid, 'done');
+    await runSync();
+    expect(ls.prop(pr.uuid, 'sync-error')).toMatch(/statut d'une PR/);
+    expect(gh.writes()).toEqual([]);
+  });
+
+  it('premier passage : Logseq Done et GitHub ouvert = conflit, rien envoyé', async () => {
+    seedCalendar();
+    const old = ls.addBlock({ title: 'Chapitre méthode v1 #projet', props: { ':user.property/pr-number': 1 } });
+    ls.registry.set('pr-number', { ident: ':user.property/pr-number' });
+    setStatus(old.uuid, 'done');
+    await runSync();
+    expect(ls.prop(old.uuid, 'sync-error')).toMatch(/conflit sur le statut/);
+    expect(gh.writes()).toEqual([]);
+  });
+});
+
+describe('pr-number illisible par getBlockProperties', () => {
+  it('lu dans la base : pas de réimport', async () => {
+    seedCalendar();
+    await runSync();
+    const before = ls.blocks.size;
+    const get = ls.Editor.getBlockProperties;
+    ls.Editor.getBlockProperties = async (uuid) => {
+      const props = await get(uuid);
+      for (const k of Object.keys(props)) if (k.endsWith('/pr-number')) props[k] = { id: 99999 };
+      return props;
+    };
+    const stats = await runSync();
+    expect(ls.blocks.size).toBe(before);
+    expect(stats).toMatchObject({ imported: 0, error: 0 });
+  });
+
+  it('nœuds que getTagObjects ne renvoie pas encore : synchronisés quand même', async () => {
+    seedCalendar();
+    ls.Editor.getTagObjects = async () => [];
+    const stats = await runSync();
+    expect(stats).toMatchObject({ imported: 3, ok: 3 });
+    expect(ls.prop(ls.find('Chapitre méthode v1').uuid, 'pr-state')).toBe('open');
   });
 });
 
@@ -212,5 +304,24 @@ describe('tags', () => {
     expect(stats.imported).toBe(0);
     expect(ls.blocks.size).toBe(0);
     expect(ls.messages.at(-1).msg).toMatch(/import impossible/);
+  });
+});
+
+describe('niveau', () => {
+  it('label niveau:… → propriété niveau, puis changement depuis Logseq', async () => {
+    seedCalendar();
+    gh.issues.get(1).labels.push('niveau:objectif');
+    await runSync();
+    const obj = ls.find('Chapitre méthode v1');
+    expect(ls.prop(obj.uuid, 'niveau')).toBe('objectif');
+
+    const mois = ls.find('Décembre : plan détaillé');
+    mois.props[ls.ident('niveau')] = 'mois';
+    obj.props[ls.ident('niveau')] = 'jalon';
+    await runSync();
+    expect(gh.issues.get(2).labels).toContain('niveau:mois');
+    expect(gh.issues.get(1).labels).toContain('niveau:jalon');
+    expect(gh.issues.get(1).labels).not.toContain('niveau:objectif');
+    expect(ls.prop(obj.uuid, 'sync-status')).toBe('ok');
   });
 });
