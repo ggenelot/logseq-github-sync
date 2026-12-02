@@ -38,6 +38,7 @@ Plugin Logseq (graphe DB) : synchronise les projets `#projet` avec les issues et
 - Même numéro sur deux nœuds : les deux en erreur.
 - Jamais de merge ni de modification de labels sur GitHub.
 - Status du Project : un statut Logseq sans équivalent (Backlog, waiting…) n'est pas envoyé ; le Project garde alors la main. Premier passage : un projet sans statut ou en Todo prend le Status du Project.
+- Propriété existante de l'utilisateur (ex. `rôle`, de type nœud) : utilisée telle quelle, par titre de page. Une valeur du Project sans page correspondante crée la page (taggée par la classe de la propriété). Une valeur Logseq qui n'est pas une option du Project est une erreur sur le nœud.
 - Champ date : une ancienne propriété texte est convertie en date (valeurs reprises ; une valeur illisible est reprise du Project).
 - Champs du Project : choix unique = nom d'une option existante, date = AAAA-MM-JJ ; un élément absent du Project y est ajouté quand Logseq a une valeur. Project inaccessible : avertissement, le reste est synchronisé.
 - `pr-number`, statut et valeurs fixes sont lus et vérifiés dans la base (requêtes Datalog), pas seulement via l'API des propriétés.

@@ -8,7 +8,7 @@ import { GithubApiError, addSubIssue, fetchAll, removeSubIssue, updateIssue } fr
 import { saveReport } from './report.js';
 import { GITHUB_STATE, LOGSEQ_STATUS, PROJECT_STATUS, githubStatus, logseqStatus, normalizeItems, resolve3 } from './plan.js';
 import {
-  P, STATUS_IDENT, TAG_PR, TAG_PROJECT, closedValues, createNode, ensureDateProperty, readDate, setDate, findTagUuid, queryNumbers, readNode, readStatuses, setClosedValue, hasUserProperty, ensureSchema, getProjectNodes, readProp, readRefId,
+  P, STATUS_IDENT, TAG_PR, TAG_PROJECT, closedValues, createNode, ensureDateProperty, readDate, setDate, resolveProperty, readUserValue, writeUserValue, dropShadowProperty, findTagUuid, queryNumbers, readNode, readStatuses, setClosedValue, hasUserProperty, ensureSchema, getProjectNodes, readProp, readRefId,
   readString, setParentRef, setProp, setTitle, setUserProperty,
 } from './graph.js';
 import { runExclusionQuery } from './query.js';
@@ -44,9 +44,20 @@ export async function runSync({ quiet = false } = {}) {
     return abort(errMsg(err));
   }
 
-  await ensureSchema(s.projectFields.flatMap(({ name }) => [name, `${name}-synced`]));
+  // Propriétés existantes de l'utilisateur (ex. rôle, de type nœud) : utilisées telles
+  // quelles ; le plugin ne crée que leur baseline.
+  const userProps = new Map();
+  const shadowDropped = [];
+  for (const { name } of s.projectFields) {
+    const prop = await resolveProperty(name);
+    if (prop && !prop.own) {
+      userProps.set(name, { ...prop, name });
+      if (await dropShadowProperty(name)) shadowDropped.push(name);
+    }
+  }
+  await ensureSchema(s.projectFields.flatMap(({ name }) => (userProps.has(name) ? [`${name}-synced`] : [name, `${name}-synced`])));
 
-  const warningsEarly = [];
+  const warningsEarly = shadowDropped.map((n) => `doublon « ${n} » créé par le plugin supprimé : ta propriété ${n} est utilisée`);
   let project = null;
   if (s.projectNumber) {
     try {
@@ -54,7 +65,7 @@ export async function runSync({ quiet = false } = {}) {
       for (const { name, value } of s.projectFields) {
         const field = findField(project, value);
         if (!field) warningsEarly.push(`champ « ${value} » absent du Project`);
-        else if (field.dataType === 'DATE') {
+        else if (field.dataType === 'DATE' && !userProps.has(name)) {
           const { migrated, lost } = await ensureDateProperty(name);
           if (migrated || lost) warningsEarly.push(`« ${name} » converti en date (${migrated} valeurs reprises${lost ? `, ${lost} reprises du Project` : ''})`);
         }
@@ -89,6 +100,7 @@ export async function runSync({ quiet = false } = {}) {
     warnings,
     project,
     projectField: (name) => findField(project, name),
+    userProps,
     statuses: await readStatuses(),
     statusValues: await closedValues(STATUS_IDENT),
   };
@@ -291,15 +303,23 @@ async function syncNode(node, item, ctx) {
     for (const { name: prop, value: fieldName } of s.projectFields) {
       const field = ctx.projectField(fieldName);
       if (!field) continue;
+      const userProp = ctx.userProps.get(prop);
       const isDate = field.dataType === 'DATE';
-      const L = isDate ? await readDate(node.uuid, prop) : readString(node.props, prop).trim();
+      let L;
+      try {
+        L = userProp ? await readUserValue(node.uuid, userProp) : isDate ? await readDate(node.uuid, prop) : readString(node.props, prop).trim();
+      } catch (err) {
+        problems.push(`${prop} illisible : ${err.message}`);
+        continue;
+      }
       const S = readString(node.props, `${prop}-synced`);
       const G = pItem?.values.get(field.name) || '';
       const r = resolve3(S, L, G);
       if (r.action === 'conflict') problems.push(`conflit sur ${prop}`);
       else if (r.action === 'pull') {
         try {
-          mark(isDate ? await setDate(node.uuid, prop, r.value) : await setProp(node, prop, r.value));
+          mark(userProp ? await writeUserValue(node.uuid, userProp, r.value)
+            : isDate ? await setDate(node.uuid, prop, r.value) : await setProp(node, prop, r.value));
         } catch (err) {
           problems.push(`${prop} non écrit : ${err.message}`);
           continue;
