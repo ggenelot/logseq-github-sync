@@ -15,14 +15,14 @@ let stepNo = 0;
 
 // Chaque étape est journalisée et limitée dans le temps : un appel à l'API qui ne
 // répond jamais ne doit pas bloquer tout le diagnostic.
-async function step(fn) {
+async function step(fn, timeoutMs = TIMEOUT_MS) {
   const n = ++stepNo;
   console.log(`[github-sync] diagnostic : étape ${n}…`);
   let timer;
   try {
     return await Promise.race([
       fn(),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`pas de réponse après ${TIMEOUT_MS / 1000} s`)), TIMEOUT_MS); }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`pas de réponse après ${timeoutMs / 1000} s`)), timeoutMs); }),
     ]);
   } catch (err) {
     console.warn(`[github-sync] diagnostic : étape ${n} en échec`, err);
@@ -97,7 +97,7 @@ export async function collectDiagnostic() {
       brut = { cles_bloc: Object.keys(block || {}), getBlockProperties: await logseq.Editor.getBlockProperties(first.uuid) };
     }
     return { total: nodes.length, avec_numero: nodes.filter((n) => n.number !== null).length, exemple: first && { titre: first.title, numero: first.number, props: first.props }, exemple_brut: brut };
-  });
+  }, 180000); // lecture de tous les projets : plusieurs appels par nœud
 
   out.exclusion = await step(async () => sample([...(await runExclusionQuery(raw.excludeQuery || ''))]));
 
